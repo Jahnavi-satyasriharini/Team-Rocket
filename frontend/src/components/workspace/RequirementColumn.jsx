@@ -7,6 +7,8 @@ const COLUMN_THEMES = {
     badge: 'teal',
     itemBorder: 'border-teal-100 hover:border-teal-200',
     emptyBorder: 'border-teal-200/70 bg-teal-50/35',
+    evidenceBox: 'border-teal-300 bg-navy-50/70 text-navy-900',
+    evidenceLabel: 'text-teal-800',
   },
   unclear: {
     topBar: 'bg-amber-500',
@@ -14,6 +16,10 @@ const COLUMN_THEMES = {
     badge: 'amber',
     itemBorder: 'border-amber-100 hover:border-amber-200',
     emptyBorder: 'border-amber-200/70 bg-amber-50/35',
+    evidenceBox: 'border-navy-300 bg-navy-50/70 text-navy-900',
+    evidenceLabel: 'text-navy-700',
+    reasonBox: 'border-amber-300 bg-amber-50/60 text-amber-950',
+    reasonLabel: 'text-amber-800',
   },
   missing: {
     topBar: 'bg-rose-500',
@@ -21,8 +27,14 @@ const COLUMN_THEMES = {
     badge: 'rose',
     itemBorder: 'border-rose-100 hover:border-rose-200',
     emptyBorder: 'border-rose-200/70 bg-rose-50/35',
+    reasonBox: 'border-rose-300 bg-rose-50/60 text-rose-950',
+    reasonLabel: 'text-rose-800',
   },
 };
+
+function hasText(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
 
 /**
  * Reusable card column for Confirmed, Unclear, or Missing requirements.
@@ -68,29 +80,78 @@ export function RequirementColumn({
             <div className="h-16 animate-pulse rounded-xl bg-navy-50" />
           </div>
         ) : hasAnalysis && items.length > 0 ? (
-          <ul className="space-y-3">
-            {items.map((item) => (
-              <li
-                key={item.id}
-                className={`rounded-xl border bg-white p-3.5 transition-colors ${theme.itemBorder}`}
-              >
-                <p className="text-sm font-medium leading-snug text-navy-900">
-                  {item.title}
-                </p>
-                {item.details && (
-                  <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-                    {item.details}
+          <ul className="space-y-3.5">
+            {items.map((item) => {
+              const showEvidence =
+                (variant === 'confirmed' || variant === 'unclear') &&
+                hasText(item.evidence);
+              const showReason =
+                (variant === 'unclear' || variant === 'missing') &&
+                hasText(item.reason);
+              const reasonHeading =
+                variant === 'missing' ? "Why it's missing" : "Why it's unclear";
+
+              return (
+                <li
+                  key={item.id}
+                  className={`rounded-xl border bg-white p-4 transition-colors ${theme.itemBorder}`}
+                >
+                  <p className="text-sm font-semibold leading-snug text-navy-900">
+                    {item.title}
                   </p>
-                )}
-                {item.category && (
-                  <div className="mt-2.5">
-                    <Badge variant="slate" className="text-[11px] font-medium">
-                      {item.category}
-                    </Badge>
-                  </div>
-                )}
-              </li>
-            ))}
+
+                  {hasText(item.details) && (
+                    <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                      {item.details}
+                    </p>
+                  )}
+
+                  {showEvidence && (
+                    <div className="mt-3 border-t border-slate-100 pt-3">
+                      <p
+                        className={`text-[11px] font-semibold uppercase tracking-[0.08em] ${theme.evidenceLabel}`}
+                      >
+                        Original Request Evidence
+                      </p>
+                      <blockquote
+                        className={`mt-1.5 rounded-r-lg border-l-2 px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words ${theme.evidenceBox}`}
+                      >
+                        {item.evidence}
+                      </blockquote>
+                    </div>
+                  )}
+
+                  {showReason && (
+                    <div
+                      className={
+                        showEvidence
+                          ? 'mt-3'
+                          : 'mt-3 border-t border-slate-100 pt-3'
+                      }
+                    >
+                      <p
+                        className={`text-[11px] font-semibold uppercase tracking-[0.08em] ${theme.reasonLabel}`}
+                      >
+                        {reasonHeading}
+                      </p>
+                      <p
+                        className={`mt-1.5 rounded-r-lg border-l-2 px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words ${theme.reasonBox}`}
+                      >
+                        {item.reason}
+                      </p>
+                    </div>
+                  )}
+
+                  {hasText(item.category) && (
+                    <div className="mt-3">
+                      <Badge variant="slate" className="text-[11px] font-medium">
+                        {item.category}
+                      </Badge>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         ) : (
           <div

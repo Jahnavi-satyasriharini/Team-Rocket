@@ -1,5 +1,5 @@
 /**
- * Data contract shared between the BriefReady frontend and the future backend API.
+ * Data contract shared between the BriefReady frontend and the backend API.
  *
  * Expected POST request body (to APP_CONFIG.analyzeUrl):
  * {
@@ -7,16 +7,21 @@
  *   requirements: string
  * }
  *
- * Expected JSON response body:
+ * Expected JSON response body (top-level or nested inside `data`):
  * {
- *   confirmed: Array<RequirementItem | string>,
- *   unclear: Array<RequirementItem | string>,
- *   missing: Array<RequirementItem | string>,
+ *   originalRequest?: string,
+ *   summary?: string,
+ *   confirmed: Array<RequirementItem>,
+ *   unclear: Array<RequirementItem>,
+ *   missing: Array<MissingRequirementItem | string>,
  *   clarificationQuestions: Array<ClarificationQuestion | string>,
  *   deliverables: Array<DeliverableItem | string>
  * }
  *
- * Snake_case keys (clarification_questions) are also accepted by the normalizer.
+ * All five arrays (`confirmed`, `unclear`, `missing`, `clarificationQuestions` or
+ * `clarification_questions`, and `deliverables`) are required.
+ * Every `confirmed` and `unclear` requirement must include a non-empty string `evidence`.
+ * Snake_case alias `clarification_questions` is also accepted by the normalizer.
  */
 
 /**
@@ -25,6 +30,17 @@
  * @property {string} title
  * @property {string} [details]
  * @property {string} [category]
+ * @property {string} evidence
+ * @property {string} [reason]
+ */
+
+/**
+ * @typedef {Object} MissingRequirementItem
+ * @property {string} id
+ * @property {string} title
+ * @property {string} [details]
+ * @property {string} [category]
+ * @property {string} [reason]
  */
 
 /**
@@ -33,6 +49,7 @@
  * @property {string} question
  * @property {string} [context]
  * @property {string} [priority]
+ * @property {string} [relatedRequirementId]
  */
 
 /**
@@ -46,38 +63,90 @@
 
 /**
  * @typedef {Object} BriefAnalysisResult
+ * @property {string} originalRequest
+ * @property {string} summary
  * @property {RequirementItem[]} confirmed
  * @property {RequirementItem[]} unclear
- * @property {RequirementItem[]} missing
+ * @property {MissingRequirementItem[]} missing
  * @property {ClarificationQuestion[]} clarificationQuestions
  * @property {DeliverableItem[]} deliverables
  */
 
-function normalizeRequirementList(items, prefix) {
-  if (!Array.isArray(items)) return [];
+function toOptionalString(value) {
+  return value != null ? String(value) : '';
+}
 
-  return items
-    .map((item, index) => {
-      if (typeof item === 'string') {
-        const text = item.trim();
-        if (!text) return null;
-        return { id: `${prefix}-${index}`, title: text, details: '', category: '' };
+/**
+ * Returns true when `evidence` is a non-empty string with non-whitespace content.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function hasValidEvidence(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function normalizeRequirementList(items, prefix, { requireEvidence = false } = {}) {
+  if (!Array.isArray(items)) return null;
+
+  const normalized = [];
+
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+
+    if (typeof item === 'string') {
+      if (requireEvidence) {
+        return null;
       }
 
-      if (item && typeof item === 'object') {
-        const title = String(item.title ?? item.text ?? item.label ?? '').trim();
-        if (!title) return null;
-        return {
-          id: String(item.id ?? `${prefix}-${index}`),
-          title,
-          details: item.details ? String(item.details) : item.description ? String(item.description) : '',
-          category: item.category ? String(item.category) : '',
-        };
+      const text = item.trim();
+      if (!text) continue;
+
+      normalized.push({
+        id: `${prefix}-${index}`,
+        title: text,
+        details: '',
+        category: '',
+        reason: '',
+      });
+      continue;
+    }
+
+    if (item && typeof item === 'object') {
+      const title = String(item.title ?? item.text ?? item.label ?? '').trim();
+      if (!title) continue;
+
+      if (requireEvidence && !hasValidEvidence(item.evidence)) {
+        return null;
       }
 
-      return null;
-    })
-    .filter(Boolean);
+      const base = {
+        id: String(item.id ?? `${prefix}-${index}`),
+        title,
+        details: item.details
+          ? String(item.details)
+          : item.description
+            ? String(item.description)
+            : '',
+        category: toOptionalString(item.category),
+      };
+
+      if (requireEvidence) {
+        normalized.push({
+          ...base,
+          evidence: item.evidence,
+          reason: toOptionalString(item.reason),
+        });
+      } else {
+        normalized.push({
+          ...base,
+          reason: toOptionalString(item.reason),
+        });
+      }
+    }
+  }
+
+  return normalized;
 }
 
 function normalizeQuestions(items) {
@@ -88,7 +157,13 @@ function normalizeQuestions(items) {
       if (typeof item === 'string') {
         const text = item.trim();
         if (!text) return null;
-        return { id: `question-${index}`, question: text, context: '', priority: '' };
+        return {
+          id: `question-${index}`,
+          question: text,
+          context: '',
+          priority: '',
+          relatedRequirementId: '',
+        };
       }
 
       if (item && typeof item === 'object') {
@@ -97,8 +172,13 @@ function normalizeQuestions(items) {
         return {
           id: String(item.id ?? `question-${index}`),
           question,
-          context: item.context ? String(item.context) : item.reason ? String(item.reason) : '',
-          priority: item.priority ? String(item.priority) : '',
+          context: item.context
+            ? String(item.context)
+            : item.reason
+              ? String(item.reason)
+              : '',
+          priority: toOptionalString(item.priority),
+          relatedRequirementId: toOptionalString(item.relatedRequirementId),
         };
       }
 
@@ -130,8 +210,8 @@ function normalizeDeliverables(items) {
         return {
           id: String(item.id ?? `deliverable-${index}`),
           title,
-          description: item.description ? String(item.description) : '',
-          phase: item.phase ? String(item.phase) : '',
+          description: toOptionalString(item.description),
+          phase: toOptionalString(item.phase),
           completed: Boolean(item.completed),
         };
       }
@@ -143,7 +223,9 @@ function normalizeDeliverables(items) {
 
 /**
  * Normalizes a raw backend API payload into the structure expected by the UI.
- * Returns null if the payload is not an object containing at least one expected key.
+ * Returns null if the payload is missing any required array (`confirmed`, `unclear`,
+ * `missing`, `clarificationQuestions`/`clarification_questions`, `deliverables`)
+ * or if any `confirmed`/`unclear` item lacks valid non-empty string `evidence`.
  *
  * @param {unknown} payload
  * @returns {BriefAnalysisResult | null}
@@ -158,27 +240,43 @@ export function normalizeAnalysisResponse(payload) {
       ? payload.data
       : payload;
 
-  const expectedKeys = [
-    'confirmed',
-    'unclear',
-    'missing',
-    'clarificationQuestions',
-    'clarification_questions',
-    'deliverables',
-  ];
+  const rawQuestions =
+    data.clarificationQuestions !== undefined
+      ? data.clarificationQuestions
+      : data.clarification_questions;
 
-  const hasExpectedShape = expectedKeys.some((key) => Array.isArray(data[key]));
+  const hasExpectedShape =
+    Array.isArray(data.confirmed) &&
+    Array.isArray(data.unclear) &&
+    Array.isArray(data.missing) &&
+    Array.isArray(rawQuestions) &&
+    Array.isArray(data.deliverables);
+
   if (!hasExpectedShape) {
     return null;
   }
 
+  const confirmed = normalizeRequirementList(data.confirmed, 'confirmed', {
+    requireEvidence: true,
+  });
+  const unclear = normalizeRequirementList(data.unclear, 'unclear', {
+    requireEvidence: true,
+  });
+  const missing = normalizeRequirementList(data.missing, 'missing', {
+    requireEvidence: false,
+  });
+
+  if (!confirmed || !unclear || !missing) {
+    return null;
+  }
+
   return {
-    confirmed: normalizeRequirementList(data.confirmed, 'confirmed'),
-    unclear: normalizeRequirementList(data.unclear, 'unclear'),
-    missing: normalizeRequirementList(data.missing, 'missing'),
-    clarificationQuestions: normalizeQuestions(
-      data.clarificationQuestions ?? data.clarification_questions
-    ),
+    originalRequest: toOptionalString(data.originalRequest),
+    summary: toOptionalString(data.summary),
+    confirmed,
+    unclear,
+    missing,
+    clarificationQuestions: normalizeQuestions(rawQuestions),
     deliverables: normalizeDeliverables(data.deliverables),
   };
 }
