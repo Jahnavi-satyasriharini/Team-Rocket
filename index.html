@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BriefReady</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#" id="brand"><span class="mark" aria-hidden="true">✓</span>BriefReady</a>
+  <p class="tag">Know what the client actually said.</p>
+</header>
+
+<main>
+  <!-- INPUT VIEW -->
+  <section id="view-input" class="view">
+    <div class="intro">
+      <h1>Paste the brief. See what's settled and what's not.</h1>
+      <p>BriefReady sorts every requirement into Confirmed, Unclear or Missing, then gives you the questions to ask and the deliverables to track.</p>
+    </div>
+    <div class="editor">
+      <label for="brief">Project requirements</label>
+      <textarea id="brief" rows="11" placeholder="Paste an email, chat thread or meeting notes from your client…"></textarea>
+      <div class="editor-bar">
+        <span id="count">0 characters</span>
+        <div class="actions">
+          <button class="btn ghost" id="sample" type="button">Use sample brief</button>
+          <button class="btn primary" id="analyze" type="button">Analyze brief</button>
+        </div>
+      </div>
+      <p class="error" id="error" role="alert" hidden></p>
+    </div>
+  </section>
+
+  <!-- LOADING VIEW -->
+  <section id="view-loading" class="view" hidden>
+    <div class="loading" role="status">
+      <div class="spinner" aria-hidden="true"></div>
+      <h2>Reading your brief</h2>
+      <p id="loading-step">Extracting requirements…</p>
+    </div>
+  </section>
+
+  <!-- RESULTS VIEW -->
+  <section id="view-results" class="view" hidden>
+    <div class="results-head">
+      <div>
+        <h1 id="r-title">Project brief</h1>
+        <p id="r-summary" class="summary"></p>
+      </div>
+      <div class="actions">
+        <button class="btn ghost" id="copy" type="button">Copy brief</button>
+        <button class="btn primary" id="again" type="button">New brief</button>
+      </div>
+    </div>
+
+    <div class="meter" id="meter" aria-hidden="true"></div>
+    <div class="legend" id="legend"></div>
+
+    <div class="filters" role="tablist" aria-label="Filter requirements" id="filters"></div>
+
+    <div class="columns" id="columns"></div>
+
+    <div class="lower">
+      <section class="panel">
+        <h2>Questions to ask the client</h2>
+        <ol id="questions" class="questions"></ol>
+      </section>
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Deliverables checklist</h2>
+          <span id="progress" class="progress"></span>
+        </div>
+        <ul id="deliverables" class="checklist"></ul>
+      </section>
+    </div>
+  </section>
+</main>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>
