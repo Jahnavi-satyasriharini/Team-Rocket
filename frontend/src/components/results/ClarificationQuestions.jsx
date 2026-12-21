@@ -53,11 +53,18 @@ export function ClarificationQuestions({
                       {item.context}
                     </p>
                   )}
-                  {item.priority && (
-                    <div className="mt-2">
-                      <Badge variant="amber" className="text-[11px] font-medium">
-                        {item.priority}
-                      </Badge>
+                  {(item.priority || item.relatedRequirementId) && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      {item.priority && (
+                        <Badge variant="amber" className="text-[11px] font-medium">
+                          {item.priority}
+                        </Badge>
+                      )}
+                      {item.relatedRequirementId && (
+                        <Badge variant="navy" className="text-[11px] font-medium">
+                          Ref: {item.relatedRequirementId}
+                        </Badge>
+                      )}
                     </div>
                   )}
                 </div>

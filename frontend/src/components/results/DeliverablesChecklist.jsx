@@ -44,7 +44,9 @@ export function DeliverablesChecklist({
           <>
             <div className="mb-4">
               <div className="flex items-center justify-between text-xs font-medium text-slate-600">
-                <span>Checklist progress</span>
+                <span>
+                  {completedCount} of {totalCount} done
+                </span>
                 <span className="tabular-nums text-navy-900">{progressPercent}%</span>
               </div>
               <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100">

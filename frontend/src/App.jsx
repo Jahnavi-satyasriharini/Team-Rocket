@@ -34,6 +34,13 @@ export default function App() {
     }
   };
 
+  const handleNewBrief = () => {
+    resetForm();
+    document
+      .getElementById('analyze')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   return (
     <div className="flex min-h-screen flex-col bg-navy-50 text-navy-900">
       <Navbar />
@@ -56,7 +63,12 @@ export default function App() {
           onReset={resetForm}
         />
 
-        <RequirementsBoard result={result} isLoading={isLoading} />
+        <RequirementsBoard
+          result={result}
+          isLoading={isLoading}
+          projectTitle={title}
+          onNewBrief={handleNewBrief}
+        />
 
         <ResultsSection
           result={result}
