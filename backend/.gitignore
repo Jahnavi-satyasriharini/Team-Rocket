@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Temporary & generated files
+tmp/
+temp/
+*.tmp
+*.bak
+coverage/
+dist/
+build/
+
+# Sensitive key/certificate files
+*.pem
+*.key
+*.p12
+*.pfx
+
+# OS & editor files
+.DS_Store
+Thumbs.db
