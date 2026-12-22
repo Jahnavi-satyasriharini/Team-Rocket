@@ -160,14 +160,27 @@ export function useBriefAnalysis() {
           error.code === 'TIMEOUT' ||
           error.status === 404);
 
+      const isTemporaryOutage =
+        error instanceof BriefApiError &&
+        !isConnectivityIssue &&
+        (error.code === 'AI_UNAVAILABLE' ||
+          error.status === 429 ||
+          error.status === 503);
+
       setFeedback({
-        tone: isConnectivityIssue ? 'info' : 'error',
+        tone: isConnectivityIssue || isTemporaryOutage ? 'info' : 'error',
         title: isConnectivityIssue
           ? 'Backend service unavailable'
-          : 'Unable to complete analysis',
+          : isTemporaryOutage
+            ? 'Analysis service temporarily unavailable'
+            : 'Unable to complete analysis',
         message:
           error instanceof Error
-            ? `${error.message} Your entered text has been preserved so you can try again once the backend is ready.`
+            ? `${error.message} ${
+                isConnectivityIssue
+                  ? 'Your entered text has been preserved so you can try again once the backend is ready.'
+                  : 'Your entered text has been preserved so you can try again.'
+              }`
             : 'An unexpected error occurred while submitting your request. Your entered text has been preserved.',
       });
       return false;

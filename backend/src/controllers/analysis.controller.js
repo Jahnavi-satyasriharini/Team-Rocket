@@ -5,12 +5,14 @@ export async function analyzeProjectController(req, res, next) {
   const abortController = new AbortController();
 
   // Cancel upstream LLM calls if the client disconnects before response finishes.
+  // Listen on the response: `req` closes once its body has been read, while
+  // `res` closes on client disconnect (writableEnded === false) or completion.
   const handleClose = () => {
     if (!res.writableEnded) {
       abortController.abort();
     }
   };
-  req.on('close', handleClose);
+  res.on('close', handleClose);
 
   try {
     const runner = req.app.locals.analysisRunner ?? analyzeRequirements;
@@ -28,11 +30,11 @@ export async function analyzeProjectController(req, res, next) {
 
     return sendSuccess(res, data, 200);
   } catch (error) {
-    if (error?.code === 'REQUEST_CANCELLED' && res.writableEnded) {
+    if (error?.code === 'REQUEST_CANCELLED' && (res.writableEnded || res.destroyed)) {
       return undefined;
     }
     return next(error);
   } finally {
-    req.off('close', handleClose);
+    res.off('close', handleClose);
   }
 }

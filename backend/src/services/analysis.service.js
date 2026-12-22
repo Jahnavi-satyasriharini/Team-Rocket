@@ -58,6 +58,7 @@ export async function analyzeRequirements(input, options = {}) {
         attempt,
         totalAttempts,
         errorCount: validation.errors.length,
+        errors: validation.errors.slice(0, 3),
       });
 
       if (attempt < totalAttempts) {

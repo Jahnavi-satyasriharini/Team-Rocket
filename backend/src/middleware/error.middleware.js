@@ -8,6 +8,10 @@ export function notFoundHandler(req, _res, next) {
 
 // eslint-disable-next-line no-unused-vars
 export function errorHandler(err, req, res, _next) {
+  if (res.headersSent) {
+    return _next(err);
+  }
+
   if (err instanceof AppError) {
     // Store error code on res.locals so requestContextMiddleware logs a single structured line.
     res.locals.errorCode = err.code;

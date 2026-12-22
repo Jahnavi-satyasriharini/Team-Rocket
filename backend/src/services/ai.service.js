@@ -186,6 +186,26 @@ export async function readProviderErrorDetails(response) {
     : safe;
 }
 
+/**
+ * Parses a successful provider HTTP response as JSON. A non-JSON body (for
+ * example an HTML gateway page returned with status 200) is treated as a
+ * transient provider failure instead of an unhandled SyntaxError.
+ */
+async function parseProviderPayload(response, provider) {
+  try {
+    return await response.json();
+  } catch {
+    logger.error('LLM provider returned a non-JSON response body.', { provider });
+    throw createProviderError(
+      'The AI analysis provider returned an unreadable response. Please try again shortly.',
+      503,
+      'AI_UNAVAILABLE',
+      `${provider} returned a non-JSON body`,
+      true
+    );
+  }
+}
+
 export function classifyProviderHttpFailure(provider, status, upstreamMessage = '') {
   const isRetryable = RETRYABLE_HTTP_STATUSES.has(status);
   const details = upstreamMessage
@@ -291,15 +311,15 @@ async function callOpenAiCompatible({ baseUrl, apiKey, model, systemPrompt, user
     throw classifyProviderHttpFailure('openai-compatible', response.status, upstreamMessage);
   }
 
-  const payload = await response.json();
+  const payload = await parseProviderPayload(response, 'openai-compatible');
   const content = payload?.choices?.[0]?.message?.content;
   if (typeof content !== 'string' || !content.trim()) {
     throw createProviderError(
-      'Unable to analyse the project request. Please try again.',
-      500,
-      'ANALYSIS_FAILED',
+      'The AI analysis provider returned an empty response. Please try again shortly.',
+      503,
+      'AI_UNAVAILABLE',
       'Empty content from OpenAI-compatible provider',
-      false
+      true
     );
   }
 
@@ -344,19 +364,21 @@ async function callGemini({ baseUrl, apiKey, model, systemPrompt, userPrompt, ti
     throw classifyProviderHttpFailure('gemini', response.status, upstreamMessage);
   }
 
-  const payload = await response.json();
+  const payload = await parseProviderPayload(response, 'gemini');
   const text = payload?.candidates?.[0]?.content?.parts
     ?.map((part) => part?.text || '')
     .join('')
     .trim();
 
   if (!text) {
+    const blockReason = payload?.promptFeedback?.blockReason;
+    const finishReason = payload?.candidates?.[0]?.finishReason;
     throw createProviderError(
-      'Unable to analyse the project request. Please try again.',
-      500,
-      'ANALYSIS_FAILED',
-      'Empty content from Gemini provider',
-      false
+      'The AI analysis provider returned an empty response. Please try again shortly.',
+      503,
+      'AI_UNAVAILABLE',
+      `Empty content from Gemini provider${blockReason ? ` (blockReason: ${blockReason})` : ''}${finishReason ? ` (finishReason: ${finishReason})` : ''}`,
+      true
     );
   }
 
@@ -393,7 +415,7 @@ async function callAnthropic({ baseUrl, apiKey, model, systemPrompt, userPrompt,
     throw classifyProviderHttpFailure('anthropic', response.status, upstreamMessage);
   }
 
-  const payload = await response.json();
+  const payload = await parseProviderPayload(response, 'anthropic');
   const text = payload?.content
     ?.filter((block) => block?.type === 'text')
     .map((block) => block.text)
@@ -402,11 +424,11 @@ async function callAnthropic({ baseUrl, apiKey, model, systemPrompt, userPrompt,
 
   if (!text) {
     throw createProviderError(
-      'Unable to analyse the project request. Please try again.',
-      500,
-      'ANALYSIS_FAILED',
+      'The AI analysis provider returned an empty response. Please try again shortly.',
+      503,
+      'AI_UNAVAILABLE',
       'Empty content from Anthropic provider',
-      false
+      true
     );
   }
 
