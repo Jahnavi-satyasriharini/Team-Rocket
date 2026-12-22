@@ -2,7 +2,7 @@ import { env, isLlmConfigured } from '../config/env.js';
 import { AppError } from '../utils/appError.js';
 import { CircuitBreaker } from '../utils/circuitBreaker.js';
 import { ConcurrencyLimiter } from '../utils/concurrencyLimiter.js';
-import { logger } from '../utils/logger.js';
+import { logger, redactSensitiveText } from '../utils/logger.js';
 import { metrics } from '../utils/metrics.js';
 
 const DEFAULT_MODELS = {
@@ -30,9 +30,18 @@ export const aiConcurrencyLimiter = new ConcurrencyLimiter({
   maxQueue: env.llm.maxQueue,
 });
 
-function createProviderError(message, statusCode, code, details, retryable = false) {
+function createProviderError(
+  message,
+  statusCode,
+  code,
+  details,
+  retryable = false,
+  circuitFailure = retryable
+) {
   const err = new AppError(message, statusCode, code, details);
   err.retryable = retryable;
+  // Permanent misconfiguration/auth errors should not trip the transient-failure circuit breaker.
+  err.circuitFailure = circuitFailure;
   return err;
 }
 
@@ -59,14 +68,17 @@ function sleepWithAbort(ms, signal) {
   });
 }
 
-function computeBackoffMs(attempt, baseMs) {
+export function computeBackoffMs(attempt, baseMs) {
   const exponential = baseMs * 2 ** Math.max(0, attempt - 1);
   const jitter = Math.random() * baseMs;
   return Math.min(Math.round(exponential + jitter), 8000);
 }
 
-async function fetchWithTimeout(url, options, timeoutMs, externalSignal) {
+async function fetchWithTimeout(url, options, timeoutMs, externalSignal, context = {}) {
   const controller = new AbortController();
+  const provider = context.provider || 'unknown';
+  const model = context.model || '(default)';
+  const startedAt = performance.now();
   let timedOut = false;
 
   const timer = setTimeout(() => {
@@ -89,11 +101,20 @@ async function fetchWithTimeout(url, options, timeoutMs, externalSignal) {
     if (error?.name === 'AbortError') {
       if (timedOut) {
         metrics.recordAiTimeout();
+        logger.error('LLM provider request timed out before a response was received.', {
+          provider,
+          model,
+          timeoutMs,
+          durationMs: Math.round(performance.now() - startedAt),
+        });
+        // Do not retry timeouts at the provider layer: each retry costs a full timeout
+        // window and would push the response past the client's request timeout.
         throw createProviderError(
           'The AI analysis service timed out. Please try again.',
           503,
           'AI_UNAVAILABLE',
-          'LLM request timed out',
+          `LLM request timed out after ${timeoutMs}ms`,
+          false,
           true
         );
       }
@@ -106,11 +127,19 @@ async function fetchWithTimeout(url, options, timeoutMs, externalSignal) {
       );
     }
 
+    const safeMessage = redactSensitiveText(String(error?.message || 'LLM network failure')).slice(0, 300);
+    logger.error('LLM provider request failed before a response was received.', {
+      provider,
+      model,
+      errorName: error?.name || 'Error',
+      message: safeMessage,
+      durationMs: Math.round(performance.now() - startedAt),
+    });
     throw createProviderError(
       'Unable to reach the AI analysis service. Please try again later.',
       503,
       'AI_UNAVAILABLE',
-      error?.message || 'LLM network failure',
+      safeMessage,
       true
     );
   } finally {
@@ -121,11 +150,52 @@ async function fetchWithTimeout(url, options, timeoutMs, externalSignal) {
   }
 }
 
-function classifyProviderHttpFailure(provider, status) {
+const MAX_UPSTREAM_ERROR_LENGTH = 300;
+
+/**
+ * Reads a failed provider response body and extracts a short, redacted,
+ * human-readable upstream error message for diagnostics. Never returns raw
+ * credentials/headers and never throws.
+ */
+export async function readProviderErrorDetails(response) {
+  let raw = '';
+  try {
+    raw = await response.text();
+  } catch {
+    return '';
+  }
+  if (!raw) return '';
+
+  let message = '';
+  try {
+    const parsed = JSON.parse(raw);
+    const upstreamError = Array.isArray(parsed) ? parsed[0]?.error : parsed?.error;
+    if (upstreamError && typeof upstreamError === 'object') {
+      message = [upstreamError.status, upstreamError.message]
+        .filter((part) => typeof part === 'string' && part.trim())
+        .join(': ');
+    }
+  } catch {
+    // Non-JSON error body; fall back to the raw text below.
+  }
+
+  if (!message) message = raw;
+  const safe = redactSensitiveText(String(message)).replace(/\s+/g, ' ').trim();
+  return safe.length > MAX_UPSTREAM_ERROR_LENGTH
+    ? `${safe.slice(0, MAX_UPSTREAM_ERROR_LENGTH)}…`
+    : safe;
+}
+
+export function classifyProviderHttpFailure(provider, status, upstreamMessage = '') {
   const isRetryable = RETRYABLE_HTTP_STATUSES.has(status);
+  const details = upstreamMessage
+    ? `${provider} HTTP ${status}: ${upstreamMessage}`
+    : `${provider} HTTP ${status}`;
+
   logger.error('LLM provider returned non-OK status.', {
     provider,
-    status,
+    upstreamStatus: status,
+    upstreamMessage: upstreamMessage || '(no error message returned)',
     retryable: isRetryable,
   });
 
@@ -134,7 +204,7 @@ function classifyProviderHttpFailure(provider, status) {
       'The AI analysis provider is temporarily rate-limited. Please try again shortly.',
       503,
       'AI_UNAVAILABLE',
-      `${provider} HTTP 429`,
+      details,
       true
     );
   }
@@ -144,7 +214,40 @@ function classifyProviderHttpFailure(provider, status) {
       'The AI analysis provider rejected server credentials. Contact the administrator.',
       503,
       'AI_UNAVAILABLE',
-      `${provider} HTTP ${status}`,
+      details,
+      false,
+      false
+    );
+  }
+
+  if (status === 503) {
+    return createProviderError(
+      'The AI analysis provider is temporarily overloaded or unavailable. Please try again shortly.',
+      503,
+      'AI_UNAVAILABLE',
+      details,
+      true
+    );
+  }
+
+  if (status === 404) {
+    return createProviderError(
+      'The configured AI model or endpoint was not found. Check LLM_MODEL and LLM_BASE_URL in the backend configuration.',
+      503,
+      'AI_UNAVAILABLE',
+      details,
+      false,
+      false
+    );
+  }
+
+  if (status === 400) {
+    return createProviderError(
+      'The AI analysis provider rejected the request configuration. Check LLM_MODEL and the backend AI settings.',
+      503,
+      'AI_UNAVAILABLE',
+      details,
+      false,
       false
     );
   }
@@ -153,7 +256,7 @@ function classifyProviderHttpFailure(provider, status) {
     'The AI analysis service is currently unavailable. Please try again later.',
     503,
     'AI_UNAVAILABLE',
-    `${provider} HTTP ${status}`,
+    details,
     isRetryable
   );
 }
@@ -179,11 +282,13 @@ async function callOpenAiCompatible({ baseUrl, apiKey, model, systemPrompt, user
       }),
     },
     timeoutMs,
-    signal
+    signal,
+    { provider: 'openai-compatible', model }
   );
 
   if (!response.ok) {
-    throw classifyProviderHttpFailure('openai-compatible', response.status);
+    const upstreamMessage = await readProviderErrorDetails(response);
+    throw classifyProviderHttpFailure('openai-compatible', response.status, upstreamMessage);
   }
 
   const payload = await response.json();
@@ -230,11 +335,13 @@ async function callGemini({ baseUrl, apiKey, model, systemPrompt, userPrompt, ti
       }),
     },
     timeoutMs,
-    signal
+    signal,
+    { provider: 'gemini', model }
   );
 
   if (!response.ok) {
-    throw classifyProviderHttpFailure('gemini', response.status);
+    const upstreamMessage = await readProviderErrorDetails(response);
+    throw classifyProviderHttpFailure('gemini', response.status, upstreamMessage);
   }
 
   const payload = await response.json();
@@ -277,11 +384,13 @@ async function callAnthropic({ baseUrl, apiKey, model, systemPrompt, userPrompt,
       }),
     },
     timeoutMs,
-    signal
+    signal,
+    { provider: 'anthropic', model }
   );
 
   if (!response.ok) {
-    throw classifyProviderHttpFailure('anthropic', response.status);
+    const upstreamMessage = await readProviderErrorDetails(response);
+    throw classifyProviderHttpFailure('anthropic', response.status, upstreamMessage);
   }
 
   const payload = await response.json();
@@ -360,7 +469,7 @@ export async function executeWithProviderResilience(
     signal,
     circuitBreaker = aiCircuitBreaker,
     limiter = aiConcurrencyLimiter,
-    maxTransientRetries = 1,
+    maxTransientRetries = env.llm.maxTransientRetries,
     backoffBaseMs = env.llm.backoffBaseMs,
   } = {}
 ) {
@@ -397,9 +506,11 @@ export async function executeWithProviderResilience(
         }
 
         const isRetryable = Boolean(error?.retryable);
-        if (isRetryable) {
-          circuitBreaker.recordFailure();
-        } else if (error?.statusCode >= 500) {
+        const countsAsCircuitFailure =
+          typeof error?.circuitFailure === 'boolean'
+            ? error.circuitFailure
+            : isRetryable || error?.statusCode >= 500;
+        if (countsAsCircuitFailure) {
           circuitBreaker.recordFailure();
         }
 
@@ -436,7 +547,7 @@ export async function generateStructuredCompletion({ systemPrompt, userPrompt, s
 
   return executeWithProviderResilience(
     () => invokeConfiguredProvider({ systemPrompt, userPrompt, signal }),
-    { signal }
+    { signal, maxTransientRetries: env.llm.maxTransientRetries }
   );
 }
 

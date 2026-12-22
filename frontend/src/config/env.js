@@ -9,7 +9,9 @@ export const APP_CONFIG = Object.freeze({
   apiBaseUrl: rawBaseUrl,
   analyzeEndpoint: normalizedEndpoint,
   analyzeUrl: `${rawBaseUrl}${normalizedEndpoint}`,
+  // Must stay above the backend request budget (default ~91s, capped at 120s)
+  // so the browser does not abort before the backend can return its error/response.
   requestTimeoutMs:
-    Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 30000,
+    Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 150000,
   minRequirementsLength: 20,
 });

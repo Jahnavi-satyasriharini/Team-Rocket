@@ -60,8 +60,13 @@ export const env = Object.freeze({
     apiKey: (process.env.LLM_API_KEY || '').trim(),
     model: (process.env.LLM_MODEL || '').trim(),
     baseUrl: (process.env.LLM_BASE_URL || '').trim().replace(/\/+$/, ''),
-    timeoutMs: parsePositiveInt(process.env.LLM_TIMEOUT_MS, 25000),
+    // Full BriefReady analyses generate a multi-array JSON document (often 700+
+    // output tokens) and can legitimately take 20-60s on Gemini's free tier.
+    timeoutMs: parsePositiveInt(process.env.LLM_TIMEOUT_MS, 60000),
     maxRetries: Math.min(parseNonNegativeInt(process.env.LLM_MAX_RETRIES, 2), 3),
+    // Retries for retryable provider responses (408/429/5xx, e.g. Gemini 503 overload).
+    // Kept separate from validation retries above so permanent 4xx errors are never retried.
+    maxTransientRetries: Math.min(parseNonNegativeInt(process.env.LLM_PROVIDER_MAX_RETRIES, 2), 3),
     backoffBaseMs: parsePositiveInt(process.env.LLM_BACKOFF_BASE_MS, 400),
     maxConcurrency: parsePositiveInt(process.env.LLM_MAX_CONCURRENCY, 5),
     maxQueue: parseNonNegativeInt(process.env.LLM_MAX_QUEUE, 10),

@@ -77,8 +77,15 @@ async function startServer() {
     }
   }
 
+  // Worst-case budget for one analysis: validation retries each get one provider
+  // timeout, plus backoff allowance for retryable provider errors. Times out are
+  // not retried inside a single provider call. Frontend default timeout (150s)
+  // is intentionally larger than this cap so the browser waits for the backend.
+  const analysisAttempts = env.llm.maxRetries + 1;
+  const providerRetries = env.llm.maxTransientRetries;
+  const retryBackoffAllowanceMs = env.llm.backoffBaseMs * (providerRetries + 1) * 2;
   const computedRequestTimeout = Math.min(
-    Math.max(env.llm.timeoutMs * (env.llm.maxRetries + 1) + 15000, 35000),
+    Math.max(env.llm.timeoutMs * analysisAttempts + retryBackoffAllowanceMs + 15000, 35000),
     120000
   );
 

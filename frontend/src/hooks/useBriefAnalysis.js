@@ -1,6 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { APP_CONFIG } from '../config/env.js';
-import { analyzeProjectRequest, BriefApiError } from '../services/briefApi.js';
+import { analyzeProjectRequest, saveBrief, BriefApiError } from '../services/briefApi.js';
+
+/**
+ * Identity of an analysed result for duplicate-save protection. Deliverable
+ * completion flags are excluded so toggling checkboxes after saving still
+ * counts as the same analysis and cannot create a second brief.
+ */
+function getAnalysisSignature(analysis) {
+  return JSON.stringify({
+    originalRequest: analysis.originalRequest ?? '',
+    summary: analysis.summary ?? '',
+    confirmed: analysis.confirmed ?? [],
+    unclear: analysis.unclear ?? [],
+    missing: analysis.missing ?? [],
+    clarificationQuestions: analysis.clarificationQuestions ?? [],
+    deliverables: (analysis.deliverables ?? []).map(({ completed, ...rest }) => rest),
+  });
+}
 
 /**
  * Manages the lifecycle of submitting project requirements to the backend API
@@ -14,9 +31,25 @@ export function useBriefAnalysis() {
   const [feedback, setFeedback] = useState(null); // { tone, title, message } | null
   const [result, setResult] = useState(null);
   const [lastSubmittedAt, setLastSubmittedAt] = useState(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState(null); // { tone: 'success' | 'error' | 'info', message } | null
+  const [savedBriefId, setSavedBriefId] = useState(null);
+  const [formResetKey, setFormResetKey] = useState(0);
 
   const abortControllerRef = useRef(null);
   const isSubmittingRef = useRef(false);
+  const isSavingRef = useRef(false);
+  const savedSignatureRef = useRef(null);
+  const saveContextRef = useRef(0);
+
+  const resetSaveState = useCallback(() => {
+    saveContextRef.current += 1;
+    isSavingRef.current = false;
+    savedSignatureRef.current = null;
+    setIsSaving(false);
+    setSaveFeedback(null);
+    setSavedBriefId(null);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -82,6 +115,8 @@ export function useBriefAnalysis() {
     }
 
     setValidationError(null);
+    // A new analysis replaces the previous result, so any prior save state no longer applies.
+    resetSaveState();
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -139,7 +174,75 @@ export function useBriefAnalysis() {
     } finally {
       isSubmittingRef.current = false;
     }
-  }, [requirements, title]);
+  }, [requirements, title, resetSaveState]);
+
+  const handleSaveBrief = useCallback(async () => {
+    // Synchronous guards prevent rapid double-clicks from issuing duplicate POSTs.
+    if (isSavingRef.current) {
+      return false;
+    }
+
+    if (!result) {
+      setSaveFeedback({
+        tone: 'error',
+        message: 'Run an analysis before saving a brief.',
+      });
+      return false;
+    }
+
+    const signature = getAnalysisSignature(result);
+    if (savedSignatureRef.current === signature) {
+      setSaveFeedback({
+        tone: 'info',
+        message: 'This analysis has already been saved.',
+      });
+      return false;
+    }
+
+    isSavingRef.current = true;
+    const context = saveContextRef.current;
+    const originalRequest =
+      typeof result.originalRequest === 'string' && result.originalRequest.trim()
+        ? result.originalRequest
+        : requirements;
+
+    setIsSaving(true);
+    setSaveFeedback({ tone: 'info', message: 'Saving brief to the database...' });
+
+    try {
+      const saved = await saveBrief({ title, originalRequest, analysis: result });
+
+      if (saveContextRef.current !== context) {
+        return false;
+      }
+
+      savedSignatureRef.current = signature;
+      setSavedBriefId(saved?.id ?? null);
+      setSaveFeedback({
+        tone: 'success',
+        message: 'Brief saved to the database.',
+      });
+      return true;
+    } catch (error) {
+      if (saveContextRef.current !== context) {
+        return false;
+      }
+
+      setSaveFeedback({
+        tone: 'error',
+        message:
+          error instanceof Error
+            ? error.message
+            : 'Unable to save the brief. Please try again.',
+      });
+      return false;
+    } finally {
+      if (saveContextRef.current === context) {
+        isSavingRef.current = false;
+        setIsSaving(false);
+      }
+    }
+  }, [requirements, result, title]);
 
   const clearFeedback = useCallback(() => {
     setFeedback(null);
@@ -152,6 +255,7 @@ export function useBriefAnalysis() {
   const resetForm = useCallback(() => {
     abortControllerRef.current?.abort();
     isSubmittingRef.current = false;
+    resetSaveState();
     setTitleState('');
     setRequirementsState('');
     setValidationError(null);
@@ -159,7 +263,8 @@ export function useBriefAnalysis() {
     setFeedback(null);
     setResult(null);
     setLastSubmittedAt(null);
-  }, []);
+    setFormResetKey((previous) => previous + 1);
+  }, [resetSaveState]);
 
   const toggleDeliverable = useCallback((deliverableId) => {
     setResult((previous) => {
@@ -191,5 +296,10 @@ export function useBriefAnalysis() {
     submitAnalysis,
     resetForm,
     toggleDeliverable,
+    handleSaveBrief,
+    isSaving,
+    saveFeedback,
+    savedBriefId,
+    formResetKey,
   };
 }

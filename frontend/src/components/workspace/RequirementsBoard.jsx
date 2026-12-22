@@ -10,6 +10,7 @@ import {
   IconAlertCircle,
   IconCopy,
   IconPlus,
+  IconClipboardCheck,
 } from '../ui/Icons.jsx';
 
 function formatSection(heading, items, formatItem) {
@@ -70,8 +71,13 @@ export function RequirementsBoard({
   isLoading,
   projectTitle = '',
   onNewBrief,
+  onSaveBrief,
+  isSaving = false,
+  saveFeedback = null,
+  savedBriefId = null,
 }) {
   const hasAnalysis = Boolean(result);
+  const isSaved = Boolean(savedBriefId);
   const [activeFilter, setActiveFilter] = useState('all');
   const [copyState, setCopyState] = useState(null); // { tone: 'success' | 'error', message: string } | null
   const copyTimerRef = useRef(null);
@@ -216,6 +222,25 @@ export function RequirementsBoard({
               </div>
 
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center lg:shrink-0">
+                {onSaveBrief && (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={onSaveBrief}
+                    disabled={isSaving || isSaved}
+                    isLoading={isSaving}
+                    className="w-full sm:w-auto"
+                  >
+                    {!isSaving &&
+                      (isSaved ? (
+                        <IconCheck className="h-4 w-4" />
+                      ) : (
+                        <IconClipboardCheck className="h-4 w-4" />
+                      ))}
+                    {isSaving ? 'Saving...' : isSaved ? 'Saved' : 'Save Brief'}
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="secondary"
@@ -254,6 +279,22 @@ export function RequirementsBoard({
                 }`}
               >
                 {copyState.message}
+              </p>
+            )}
+
+            {saveFeedback && (
+              <p
+                role="status"
+                aria-live="polite"
+                className={`mt-2 text-xs font-medium ${
+                  saveFeedback.tone === 'error'
+                    ? 'text-rose-700'
+                    : saveFeedback.tone === 'success'
+                      ? 'text-teal-700'
+                      : 'text-slate-600'
+                }`}
+              >
+                {saveFeedback.message}
               </p>
             )}
 

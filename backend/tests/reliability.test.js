@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
-import { executeWithProviderResilience } from '../src/services/ai.service.js';
+import {
+  classifyProviderHttpFailure,
+  computeBackoffMs,
+  executeWithProviderResilience,
+  readProviderErrorDetails,
+} from '../src/services/ai.service.js';
+import { env } from '../src/config/env.js';
 import { analyzeRequirements } from '../src/services/analysis.service.js';
 import { AppError } from '../src/utils/appError.js';
 import { CircuitBreaker } from '../src/utils/circuitBreaker.js';
@@ -111,6 +117,114 @@ describe('Backend reliability, resilience, and observability', () => {
       )
     );
     assert.equal(permanentCalls, 1);
+  });
+
+  it('extracts a redacted upstream error message and classifies Gemini 503 as retryable but 4xx as permanent', async () => {
+    const overloadBody = {
+      error: {
+        code: 503,
+        message:
+          'This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.',
+        status: 'UNAVAILABLE',
+      },
+    };
+    const response = new Response(JSON.stringify(overloadBody), {
+      status: 503,
+      headers: { 'Content-Type': 'application/json' },
+    });
+    const upstreamMessage = await readProviderErrorDetails(response);
+    assert.match(upstreamMessage, /UNAVAILABLE: This model is currently experiencing high demand/);
+
+    // Even if an upstream body echoed a credential pattern, it must be redacted.
+    const leaky = new Response(
+      JSON.stringify({ error: { status: 'UNAVAILABLE', message: 'bad key AIzaSyD1234567890abcdefghijk' } }),
+      { status: 503 }
+    );
+    const safeLeaky = await readProviderErrorDetails(leaky);
+    assert.equal(safeLeaky.includes('AIzaSyD1234567890abcdefghijk'), false);
+    assert.ok(safeLeaky.includes('[REDACTED_KEY]'));
+
+    const overload = classifyProviderHttpFailure('gemini', 503, upstreamMessage);
+    assert.equal(overload.statusCode, 503);
+    assert.equal(overload.code, 'AI_UNAVAILABLE');
+    assert.equal(overload.retryable, true);
+    assert.equal(overload.circuitFailure, true);
+    assert.match(overload.message, /temporarily overloaded or unavailable/i);
+    assert.match(overload.details, /gemini HTTP 503/);
+
+    for (const status of [400, 401, 403, 404]) {
+      const permanent = classifyProviderHttpFailure('gemini', status, 'permanent error');
+      assert.equal(permanent.statusCode, 503);
+      assert.equal(permanent.code, 'AI_UNAVAILABLE');
+      assert.equal(permanent.retryable, false, `HTTP ${status} must not be retried`);
+      assert.equal(permanent.circuitFailure, false, `HTTP ${status} must not trip the transient breaker`);
+    }
+
+    const unavailable500 = classifyProviderHttpFailure('gemini', 500, 'internal error');
+    assert.equal(unavailable500.retryable, true);
+  });
+
+  it('stops after the configured number of transient retries and uses capped exponential backoff', async () => {
+    const limiter = new ConcurrencyLimiter({ maxConcurrent: 2, maxQueue: 2 });
+    const breaker = new CircuitBreaker({ failureThreshold: 10, resetTimeoutMs: 1000 });
+    let calls = 0;
+
+    await assert.rejects(() =>
+      executeWithProviderResilience(
+        async () => {
+          calls += 1;
+          const err = new AppError('Overloaded', 503, 'AI_UNAVAILABLE');
+          err.retryable = true;
+          err.circuitFailure = true;
+          throw err;
+        },
+        { circuitBreaker: breaker, limiter, maxTransientRetries: 2, backoffBaseMs: 1 }
+      )
+    );
+    assert.equal(calls, 3, 'one initial attempt plus two retries');
+
+    assert.ok(computeBackoffMs(1, 400) >= 400 && computeBackoffMs(1, 400) <= 800);
+    assert.ok(computeBackoffMs(2, 400) >= 800 && computeBackoffMs(2, 400) <= 1200);
+    assert.ok(computeBackoffMs(20, 400) <= 8000);
+
+    // Timeouts are slow and must not be retried, but still count toward the circuit breaker.
+    let timeoutCalls = 0;
+    const timeoutBreaker = new CircuitBreaker({ failureThreshold: 1, resetTimeoutMs: 1000 });
+    await assert.rejects(() =>
+      executeWithProviderResilience(
+        async () => {
+          timeoutCalls += 1;
+          const err = new AppError('The AI analysis service timed out.', 503, 'AI_UNAVAILABLE');
+          err.retryable = false;
+          err.circuitFailure = true;
+          throw err;
+        },
+        { circuitBreaker: timeoutBreaker, limiter, maxTransientRetries: 2, backoffBaseMs: 1 }
+      )
+    );
+    assert.equal(timeoutCalls, 1);
+    assert.equal(timeoutBreaker.getSnapshot().state, 'open');
+
+    // Permanent errors must not open the circuit breaker at all.
+    let permanentCalls = 0;
+    const permanentBreaker = new CircuitBreaker({ failureThreshold: 1, resetTimeoutMs: 1000 });
+    for (let i = 0; i < 2; i += 1) {
+      await assert.rejects(() =>
+        executeWithProviderResilience(
+          async () => {
+            permanentCalls += 1;
+            const err = new AppError('Model not found', 503, 'AI_UNAVAILABLE');
+            err.retryable = false;
+            err.circuitFailure = false;
+            throw err;
+          },
+          { circuitBreaker: permanentBreaker, limiter, maxTransientRetries: 2, backoffBaseMs: 1 }
+        )
+      );
+    }
+    assert.equal(permanentCalls, 2);
+    assert.equal(permanentBreaker.getSnapshot().state, 'closed');
+    assert.equal(typeof env.llm.maxTransientRetries, 'number');
   });
 
   it('bounds concurrent AI requests and rejects overflow when queue is full', async () => {

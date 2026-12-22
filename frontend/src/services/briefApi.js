@@ -130,3 +130,159 @@ export async function analyzeProjectRequest({ title = '', requirements, signal }
     }
   }
 }
+
+/**
+ * Maps the analysed result to the exact fields accepted by the backend's
+ * strict brief schemas. Values (IDs, evidence quotes, reasons, questions and
+ * deliverable completion states) are passed through unchanged; only fields
+ * the backend does not accept for a given item type are omitted.
+ */
+function buildSaveBriefPayload({ title, originalRequest, analysis }) {
+  const source = analysis || {};
+
+  return {
+    title: typeof title === 'string' && title.trim() ? title.trim() : null,
+    originalRequest: typeof originalRequest === 'string' ? originalRequest.trim() : '',
+    summary: source.summary || '',
+    confirmed: (source.confirmed || []).map((item) => ({
+      id: item.id,
+      title: item.title,
+      details: item.details || '',
+      category: item.category || '',
+      evidence: item.evidence,
+    })),
+    unclear: (source.unclear || []).map((item) => ({
+      id: item.id,
+      title: item.title,
+      details: item.details || '',
+      category: item.category || '',
+      evidence: item.evidence,
+      reason: item.reason || '',
+    })),
+    missing: (source.missing || []).map((item) => ({
+      id: item.id,
+      title: item.title,
+      details: item.details || '',
+      category: item.category || '',
+      reason: item.reason || '',
+    })),
+    clarificationQuestions: (source.clarificationQuestions || []).map((item) => ({
+      id: item.id,
+      question: item.question,
+      context: item.context || '',
+      priority: item.priority,
+      relatedRequirementId: item.relatedRequirementId || '',
+    })),
+    deliverables: (source.deliverables || []).map((item) => ({
+      id: item.id,
+      title: item.title,
+      description: item.description || '',
+      phase: item.phase || '',
+      completed: Boolean(item.completed),
+    })),
+  };
+}
+
+/**
+ * Saves an analysed project brief to the backend database via POST /api/briefs.
+ * Uses the same API configuration, timeout, abort handling and error conventions
+ * as analyzeProjectRequest.
+ *
+ * @param {{ title?: string, originalRequest: string, analysis: object, signal?: AbortSignal }} params
+ * @returns {Promise<object>} The saved brief returned by the backend.
+ */
+export async function saveBrief({ title = '', originalRequest, analysis, signal }) {
+  const saveUrl = `${APP_CONFIG.apiBaseUrl}/api/briefs`;
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, APP_CONFIG.requestTimeoutMs);
+
+  const forwardAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timeoutId);
+      throw new BriefApiError('Save request was cancelled.', 'ABORTED');
+    }
+    signal.addEventListener('abort', forwardAbort, { once: true });
+  }
+
+  try {
+    const response = await fetch(saveUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(buildSaveBriefPayload({ title, originalRequest, analysis })),
+      signal: controller.signal,
+    });
+
+    const contentType = response.headers.get('content-type') || '';
+    const isJson = contentType.includes('application/json');
+
+    let payload = null;
+    if (isJson) {
+      try {
+        payload = await response.json();
+      } catch {
+        payload = null;
+      }
+    }
+
+    if (!response.ok || !payload?.success) {
+      const serverMessage = payload?.message || payload?.detail || payload?.error || '';
+
+      if (response.status === 404 && !APP_CONFIG.apiBaseUrl) {
+        throw new BriefApiError(
+          `The briefs endpoint (${saveUrl}) was not found. Check that the backend is running and the Vite proxy targets its port.`,
+          'HTTP_ERROR',
+          response.status
+        );
+      }
+
+      throw new BriefApiError(
+        serverMessage || `The backend returned HTTP ${response.status} while saving the brief.`,
+        'HTTP_ERROR',
+        response.status
+      );
+    }
+
+    if (!payload || typeof payload.data !== 'object' || payload.data === null) {
+      throw new BriefApiError(
+        'The backend API responded without the saved brief data.',
+        'INVALID_RESPONSE',
+        response.status
+      );
+    }
+
+    return payload.data;
+  } catch (error) {
+    if (error instanceof BriefApiError) {
+      throw error;
+    }
+
+    if (error?.name === 'AbortError') {
+      if (timedOut) {
+        throw new BriefApiError(
+          `The save request timed out after ${Math.round(APP_CONFIG.requestTimeoutMs / 1000)} seconds. Please verify the backend service is running.`,
+          'TIMEOUT'
+        );
+      }
+      throw new BriefApiError('Save request was cancelled.', 'ABORTED');
+    }
+
+    throw new BriefApiError(
+      `Unable to reach the BriefReady backend API at ${saveUrl} while saving the brief.`,
+      'NETWORK_ERROR'
+    );
+  } finally {
+    clearTimeout(timeoutId);
+    if (signal) {
+      signal.removeEventListener('abort', forwardAbort);
+    }
+  }
+}

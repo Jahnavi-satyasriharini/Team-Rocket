@@ -23,6 +23,11 @@ export default function App() {
     submitAnalysis,
     resetForm,
     toggleDeliverable,
+    handleSaveBrief,
+    isSaving,
+    saveFeedback,
+    savedBriefId,
+    formResetKey,
   } = useBriefAnalysis();
 
   const handleSubmit = async () => {
@@ -39,6 +44,9 @@ export default function App() {
     document
       .getElementById('analyze')
       ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    window.requestAnimationFrame(() => {
+      document.getElementById('project-title')?.focus({ preventScroll: true });
+    });
   };
 
   return (
@@ -50,6 +58,7 @@ export default function App() {
         <WorkflowOverview />
 
         <RequirementInputForm
+          key={`input-form-${formResetKey}`}
           title={title}
           onTitleChange={setTitle}
           requirements={requirements}
@@ -64,10 +73,15 @@ export default function App() {
         />
 
         <RequirementsBoard
+          key={`requirements-board-${formResetKey}`}
           result={result}
           isLoading={isLoading}
           projectTitle={title}
           onNewBrief={handleNewBrief}
+          onSaveBrief={handleSaveBrief}
+          isSaving={isSaving}
+          saveFeedback={saveFeedback}
+          savedBriefId={savedBriefId}
         />
 
         <ResultsSection
