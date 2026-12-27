@@ -191,8 +191,89 @@ function buildSaveBriefPayload({ title, originalRequest, analysis }) {
  * @param {{ title?: string, originalRequest: string, analysis: object, signal?: AbortSignal }} params
  * @returns {Promise<object>} The saved brief returned by the backend.
  */
-export async function saveBrief({ title = '', originalRequest, analysis, signal }) {
+export function createIdempotencyKey() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `brief-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+// Shared JSON request helper for the /api/briefs CRUD endpoints. Mirrors the
+// timeout/abort/error conventions of analyzeProjectRequest + saveBrief so the
+// UI surfaces one consistent error shape (BriefApiError) everywhere.
+async function briefsRequest({ method, path, body, signal, extraHeaders = {}, label = 'brief' }) {
+  const url = `${APP_CONFIG.apiBaseUrl}${path}`;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeoutId = setTimeout(() => { timedOut = true; controller.abort(); }, APP_CONFIG.requestTimeoutMs);
+  const forwardAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) { clearTimeout(timeoutId); throw new BriefApiError(`Request was cancelled.`, 'ABORTED'); }
+    signal.addEventListener('abort', forwardAbort, { once: true });
+  }
+  try {
+    const response = await fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...extraHeaders },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: controller.signal,
+    });
+    const isJson = (response.headers.get('content-type') || '').includes('application/json');
+    let payload = null;
+    if (isJson) { try { payload = await response.json(); } catch { payload = null; } }
+    if (!response.ok || payload?.success === false) {
+      const serverMessage = payload?.message || payload?.detail || payload?.error || '';
+      if (response.status === 404 && !APP_CONFIG.apiBaseUrl && method !== 'GET') {
+        throw new BriefApiError(`The briefs endpoint (${url}) was not found. Check that the backend is running.`, 'HTTP_ERROR', response.status);
+      }
+      throw new BriefApiError(serverMessage || `The backend returned HTTP ${response.status} while processing the ${label}.`, 'HTTP_ERROR', response.status);
+    }
+    if (!payload || typeof payload.data !== 'object' || payload.data === null) {
+      throw new BriefApiError(`The backend API responded without ${label} data.`, 'INVALID_RESPONSE', response.status);
+    }
+    return payload.data;
+  } catch (error) {
+    if (error instanceof BriefApiError) throw error;
+    if (error?.name === 'AbortError') {
+      if (timedOut) throw new BriefApiError(`Request timed out after ${Math.round(APP_CONFIG.requestTimeoutMs / 1000)} seconds.`, 'TIMEOUT');
+      throw new BriefApiError('Request was cancelled.', 'ABORTED');
+    }
+    throw new BriefApiError(`Unable to reach the BriefReady backend API at ${url}.`, 'NETWORK_ERROR');
+  } finally {
+    clearTimeout(timeoutId);
+    if (signal) signal.removeEventListener('abort', forwardAbort);
+  }
+}
+
+export function listBriefs({ page = 1, limit = 10, search = '', signal } = {}) {
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  if (search?.trim()) params.set('search', search.trim());
+  return briefsRequest({ method: 'GET', path: `/api/briefs?${params}`, signal, label: 'brief list' });
+}
+
+export function getBrief(id, { signal } = {}) {
+  return briefsRequest({ method: 'GET', path: `/api/briefs/${encodeURIComponent(id)}`, signal, label: 'brief' });
+}
+
+export function updateBrief(id, updates, { expectedUpdatedAt, signal } = {}) {
+  return briefsRequest({
+    method: 'PATCH',
+    path: `/api/briefs/${encodeURIComponent(id)}`,
+    body: updates,
+    signal,
+    label: 'brief update',
+    // Optimistic-concurrency guard supported by the backend (returns 409 on conflict).
+    extraHeaders: expectedUpdatedAt ? { 'If-Unmodified-Since': expectedUpdatedAt } : {},
+  });
+}
+
+export function deleteBrief(id, { signal } = {}) {
+  return briefsRequest({ method: 'DELETE', path: `/api/briefs/${encodeURIComponent(id)}`, signal, label: 'brief deletion' });
+}
+
+export async function saveBrief({ title = '', originalRequest, analysis, signal, idempotencyKey }) {
   const saveUrl = `${APP_CONFIG.apiBaseUrl}/api/briefs`;
+  const resolvedKey = idempotencyKey || createIdempotencyKey();
   const controller = new AbortController();
   let timedOut = false;
 
@@ -216,6 +297,8 @@ export async function saveBrief({ title = '', originalRequest, analysis, signal 
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        // Backend dedupes on this key, so a retried save cannot create a duplicate brief.
+        'Idempotency-Key': resolvedKey,
       },
       body: JSON.stringify(buildSaveBriefPayload({ title, originalRequest, analysis })),
       signal: controller.signal,
