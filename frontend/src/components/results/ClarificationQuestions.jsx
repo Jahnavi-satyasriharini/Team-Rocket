@@ -1,6 +1,24 @@
 import { Badge } from '../ui/Badge.jsx';
 import { IconHelpCircle } from '../ui/Icons.jsx';
 
+// Priority tone: High needs attention (rose), Medium is advisory (amber),
+// Low is informational (slate) — so a judge can scan urgency at a glance
+// instead of reading every badge. Unknown values fall back to slate.
+function priorityVariant(priority) {
+  const key = String(priority || '').trim().toLowerCase();
+  if (key === 'high') return 'rose';
+  if (key === 'medium' || key === 'med') return 'amber';
+  return 'slate';
+}
+
+function priorityLabel(priority) {
+  const key = String(priority || '').trim().toLowerCase();
+  if (key === 'high') return 'High priority';
+  if (key === 'medium' || key === 'med') return 'Medium priority';
+  if (key === 'low') return 'Low priority';
+  return `${priority} priority`;
+}
+
 export function ClarificationQuestions({
   questions = [],
   hasAnalysis = false,
@@ -29,10 +47,11 @@ export function ClarificationQuestions({
 
       <div className="flex flex-1 flex-col p-5 sm:p-6">
         {isLoading ? (
-          <div className="space-y-3" aria-label="Loading clarification questions">
-            <div className="h-16 animate-pulse rounded-xl bg-navy-50" />
-            <div className="h-16 animate-pulse rounded-xl bg-navy-50" />
-            <div className="h-16 animate-pulse rounded-xl bg-navy-50" />
+          <div className="space-y-3" role="status" aria-label="Loading clarification questions">
+            <span className="sr-only">Loading clarification questions…</span>
+            <div className="h-16 animate-pulse rounded-xl bg-navy-50" aria-hidden="true" />
+            <div className="h-16 animate-pulse rounded-xl bg-navy-50" aria-hidden="true" />
+            <div className="h-16 animate-pulse rounded-xl bg-navy-50" aria-hidden="true" />
           </div>
         ) : hasAnalysis && questions.length > 0 ? (
           <ol className="space-y-3">
@@ -56,8 +75,11 @@ export function ClarificationQuestions({
                   {(item.priority || item.relatedRequirementId) && (
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       {item.priority && (
-                        <Badge variant="amber" className="text-[11px] font-medium">
-                          {item.priority}
+                        <Badge
+                          variant={priorityVariant(item.priority)}
+                          className="text-[11px] font-medium"
+                        >
+                          {priorityLabel(item.priority)}
                         </Badge>
                       )}
                       {item.relatedRequirementId && (
