@@ -35,10 +35,11 @@ export function DeliverablesChecklist({
 
       <div className="flex flex-1 flex-col p-5 sm:p-6">
         {isLoading ? (
-          <div className="space-y-3" aria-label="Loading deliverables checklist">
-            <div className="h-14 animate-pulse rounded-xl bg-navy-50" />
-            <div className="h-14 animate-pulse rounded-xl bg-navy-50" />
-            <div className="h-14 animate-pulse rounded-xl bg-navy-50" />
+          <div className="space-y-3" role="status" aria-label="Loading deliverables checklist">
+            <span className="sr-only">Loading deliverables checklist…</span>
+            <div className="h-14 animate-pulse rounded-xl bg-navy-50" aria-hidden="true" />
+            <div className="h-14 animate-pulse rounded-xl bg-navy-50" aria-hidden="true" />
+            <div className="h-14 animate-pulse rounded-xl bg-navy-50" aria-hidden="true" />
           </div>
         ) : hasAnalysis && totalCount > 0 ? (
           <>
@@ -49,7 +50,14 @@ export function DeliverablesChecklist({
                 </span>
                 <span className="tabular-nums text-navy-900">{progressPercent}%</span>
               </div>
-              <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+              <div
+                className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100"
+                role="progressbar"
+                aria-valuenow={progressPercent}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label={`${completedCount} of ${totalCount} deliverables complete`}
+              >
                 <div
                   className="h-full rounded-full bg-teal-600 transition-all duration-200"
                   style={{ width: `${progressPercent}%` }}
@@ -64,6 +72,7 @@ export function DeliverablesChecklist({
                     type="button"
                     onClick={() => onToggleDeliverable?.(item.id)}
                     aria-pressed={item.completed}
+                    aria-label={`${item.completed ? 'Mark as incomplete' : 'Mark as complete'}: ${item.title}`}
                     className={`flex w-full items-start gap-3 rounded-xl border p-3.5 text-left transition-all focus:outline-none focus-visible:ring-4 focus-visible:ring-teal-500/20 ${
                       item.completed
                         ? 'border-teal-200 bg-teal-50/50'
