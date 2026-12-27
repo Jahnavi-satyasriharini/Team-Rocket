@@ -5,6 +5,7 @@ import { HeroSection } from './components/landing/HeroSection.jsx';
 import { WorkflowOverview } from './components/landing/WorkflowOverview.jsx';
 import { RequirementInputForm } from './components/workspace/RequirementInputForm.jsx';
 import { RequirementsBoard } from './components/workspace/RequirementsBoard.jsx';
+import { SavedBriefsSection } from './components/workspace/SavedBriefsSection.jsx';
 import { ResultsSection } from './components/results/ResultsSection.jsx';
 import { useBriefAnalysis } from './hooks/useBriefAnalysis.js';
 
@@ -32,6 +33,15 @@ export default function App() {
     startTitleEdit,
     cancelTitleEdit,
     formResetKey,
+    savedBriefs,
+    savedBriefsTotal,
+    savedBriefsLoading,
+    savedBriefsError,
+    savedBriefsSearch,
+    setSavedBriefsSearch,
+    loadSavedBriefs,
+    openSavedBrief,
+    removeSavedBrief,
   } = useBriefAnalysis();
 
   const titleInputRef = useRef(null);
@@ -72,6 +82,15 @@ export default function App() {
     window.requestAnimationFrame(() => {
       document.getElementById('project-title')?.focus({ preventScroll: true });
     });
+  };
+
+  const handleOpenSavedBrief = async (briefId) => {
+    const opened = await openSavedBrief(briefId);
+    if (opened) {
+      document
+        .getElementById('requirements')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   };
 
   return (
@@ -119,6 +138,19 @@ export default function App() {
           isLoading={isLoading}
           lastSubmittedAt={lastSubmittedAt}
           onToggleDeliverable={toggleDeliverable}
+        />
+
+        <SavedBriefsSection
+          briefs={savedBriefs}
+          total={savedBriefsTotal}
+          isLoading={savedBriefsLoading}
+          error={savedBriefsError}
+          activeBriefId={savedBriefId}
+          search={savedBriefsSearch}
+          onSearchChange={setSavedBriefsSearch}
+          onRefresh={loadSavedBriefs}
+          onOpenBrief={handleOpenSavedBrief}
+          onDeleteBrief={removeSavedBrief}
         />
       </main>
 

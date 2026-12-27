@@ -14,4 +14,5 @@ export const APP_CONFIG = Object.freeze({
   requestTimeoutMs:
     Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 150000,
   minRequirementsLength: 20,
+  maxRequirementsLength: 20000,
 });
