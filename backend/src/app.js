@@ -74,6 +74,10 @@ export function createApp({ analysisRunner, briefService, corsOrigins } = {}) {
     })
   );
 
+  // Apply rate limiting before JSON parsing so malformed/oversized payloads cannot bypass quota.
+  // Health probes are skipped inside generalRateLimiter; CORS preflight OPTIONS respond above.
+  app.use('/api', generalRateLimiter);
+
   // Skip JSON body parsing overhead on bodyless read/delete requests.
   const jsonParser = express.json({ limit: env.limits.requestBodyLimit });
   app.use((req, res, next) => {
@@ -82,7 +86,6 @@ export function createApp({ analysisRunner, briefService, corsOrigins } = {}) {
     }
     return jsonParser(req, res, next);
   });
-  app.use('/api', generalRateLimiter);
 
   app.use('/api/health', healthRoutes);
   app.use('/api/analyze', analysisRoutes);

@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { APP_CONFIG } from '../config/env.js';
-import { analyzeProjectRequest, saveBrief, updateBrief, createIdempotencyKey, BriefApiError } from '../services/briefApi.js';
+import {
+  analyzeProjectRequest,
+  saveBrief,
+  updateBrief,
+  listBriefs,
+  getBrief,
+  deleteBrief,
+  createIdempotencyKey,
+  BriefApiError,
+} from '../services/briefApi.js';
+import { normalizeAnalysisResponse } from '../types/briefContract.js';
 
 /**
  * Identity of a saved analysis, for duplicate-save protection. Deliberately
@@ -54,6 +64,12 @@ export function useBriefAnalysis() {
   const savedTitleRef = useRef(null); // synchronous mirror for cancelTitleEdit
   const isEditingTitleRef = useRef(false);
   const [formResetKey, setFormResetKey] = useState(0);
+  const [savedBriefs, setSavedBriefs] = useState([]);
+  const [savedBriefsTotal, setSavedBriefsTotal] = useState(0);
+  const [savedBriefsLoading, setSavedBriefsLoading] = useState(false);
+  const [savedBriefsError, setSavedBriefsError] = useState(null);
+  const [savedBriefsSearch, setSavedBriefsSearch] = useState('');
+  const savedBriefsSearchRef = useRef('');
 
   const abortControllerRef = useRef(null);
   const isSubmittingRef = useRef(false);
@@ -151,6 +167,7 @@ export function useBriefAnalysis() {
         // Only clear what we actually sent; anything queued meanwhile stays pending.
         if (pendingTitleRef.current === toSendTitle) pendingTitleRef.current = undefined;
         if (pendingDeliverablesRef.current === toSendDeliverables) pendingDeliverablesRef.current = null;
+        void loadSavedBriefs();
       }
     } catch (error) {
       const isConflict = error instanceof BriefApiError && error.status === 409;
@@ -253,11 +270,37 @@ export function useBriefAnalysis() {
     );
   }, []);
 
+  const loadSavedBriefs = useCallback(async (searchOverride) => {
+    const query =
+      typeof searchOverride === 'string' ? searchOverride : savedBriefsSearchRef.current;
+    setSavedBriefsLoading(true);
+    setSavedBriefsError(null);
+    try {
+      const data = await listBriefs({ page: 1, limit: 12, search: query });
+      setSavedBriefs(Array.isArray(data?.items) ? data.items : []);
+      setSavedBriefsTotal(Number(data?.pagination?.total) || 0);
+    } catch (error) {
+      setSavedBriefsError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to load saved briefs right now.'
+      );
+    } finally {
+      setSavedBriefsLoading(false);
+    }
+  }, []);
+
+  const updateSavedBriefsSearch = useCallback((value) => {
+    savedBriefsSearchRef.current = value;
+    setSavedBriefsSearch(value);
+  }, []);
+
   useEffect(() => {
+    void loadSavedBriefs('');
     return () => {
       abortControllerRef.current?.abort();
     };
-  }, []);
+  }, [loadSavedBriefs]);
 
   const setTitle = useCallback((value) => {
     setTitleState(value);
@@ -269,7 +312,10 @@ export function useBriefAnalysis() {
 
       if (validationError) {
         const trimmedLength = value.trim().length;
-        if (trimmedLength >= APP_CONFIG.minRequirementsLength) {
+        if (
+          trimmedLength >= APP_CONFIG.minRequirementsLength &&
+          value.length <= APP_CONFIG.maxRequirementsLength
+        ) {
           setValidationError(null);
           setFeedback((prev) => (prev?.tone === 'warning' ? null : prev));
           setStatus((prev) => (prev === 'error' ? 'idle' : prev));
@@ -311,6 +357,18 @@ export function useBriefAnalysis() {
       setFeedback({
         tone: 'warning',
         title: 'Add a bit more detail',
+        message: msg,
+      });
+      return false;
+    }
+
+    if (requirements.length > APP_CONFIG.maxRequirementsLength) {
+      const msg = `Please keep your project requirements within ${APP_CONFIG.maxRequirementsLength.toLocaleString()} characters so the request can be analysed reliably.`;
+      setValidationError(msg);
+      setStatus('error');
+      setFeedback({
+        tone: 'warning',
+        title: 'Project requirements are too long',
         message: msg,
       });
       return false;
@@ -367,9 +425,7 @@ export function useBriefAnalysis() {
       const isTemporaryOutage =
         error instanceof BriefApiError &&
         !isConnectivityIssue &&
-        (error.code === 'AI_UNAVAILABLE' ||
-          error.status === 429 ||
-          error.status === 503);
+        (error.status === 429 || error.status === 503);
 
       setFeedback({
         tone: isConnectivityIssue || isTemporaryOutage ? 'info' : 'error',
@@ -488,6 +544,7 @@ export function useBriefAnalysis() {
         tone: 'success',
         message: 'Brief saved to the database.',
       });
+      void loadSavedBriefs();
       return true;
     } catch (error) {
       if (saveContextRef.current !== context) {
@@ -558,6 +615,70 @@ export function useBriefAnalysis() {
     }
   }, [enqueueBriefUpdate]);
 
+  const openSavedBrief = useCallback(async (briefId) => {
+    if (!briefId) return false;
+    setSavedBriefsError(null);
+    try {
+      const doc = await getBrief(briefId);
+      const normalized = normalizeAnalysisResponse(doc);
+      if (!normalized) {
+        setSavedBriefsError('The selected saved brief could not be parsed.');
+        return false;
+      }
+      resetSaveState();
+      setValidationError(null);
+      setTitleState(doc.title ?? '');
+      setRequirementsState(normalized.originalRequest || doc.originalRequest || '');
+      resultRef.current = normalized;
+      setResult(normalized);
+      setStatus('success');
+      setLastSubmittedAt(doc.updatedAt ? new Date(doc.updatedAt) : new Date());
+      savedSignatureRef.current = getAnalysisSignature(normalized);
+      savedUpdatedAtRef.current = doc.updatedAt ?? null;
+      savedBriefIdRef.current = doc.id ?? briefId;
+      savedTitleRef.current = doc.title ?? null;
+      setSavedTitle(doc.title ?? null);
+      setSavedBriefId(doc.id ?? briefId);
+      setFeedback({
+        tone: 'success',
+        title: 'Saved brief loaded',
+        message: 'Loaded from the database. Title edits and checklist toggles will sync automatically.',
+      });
+      setSaveFeedback({
+        tone: 'success',
+        message: 'Loaded from saved briefs.',
+      });
+      return true;
+    } catch (error) {
+      setSavedBriefsError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to open the selected saved brief.'
+      );
+      return false;
+    }
+  }, [resetSaveState]);
+
+  const removeSavedBrief = useCallback(async (briefId) => {
+    if (!briefId) return false;
+    setSavedBriefsError(null);
+    try {
+      await deleteBrief(briefId);
+      if (savedBriefIdRef.current === briefId) {
+        resetSaveState();
+      }
+      await loadSavedBriefs();
+      return true;
+    } catch (error) {
+      setSavedBriefsError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to delete the saved brief.'
+      );
+      return false;
+    }
+  }, [loadSavedBriefs, resetSaveState]);
+
   const canReset = Boolean(title || requirements || feedback || result);
 
   return {
@@ -585,5 +706,14 @@ export function useBriefAnalysis() {
     startTitleEdit,
     cancelTitleEdit,
     formResetKey,
+    savedBriefs,
+    savedBriefsTotal,
+    savedBriefsLoading,
+    savedBriefsError,
+    savedBriefsSearch,
+    setSavedBriefsSearch: updateSavedBriefsSearch,
+    loadSavedBriefs,
+    openSavedBrief,
+    removeSavedBrief,
   };
 }

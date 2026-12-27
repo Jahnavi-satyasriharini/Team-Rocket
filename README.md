@@ -114,12 +114,12 @@ BriefReady converts an unstructured request into a structured brief in a single 
 
 ### Frontend behaviour worth knowing
 
-- Saving requires a completed analysis and writes through the backend; the frontend never talks to the database directly.
-- Deliverable completion toggles are **local UI state**. They are included if you save after toggling, but toggling a checkbox on an already-saved brief does **not** update the saved record (no `PATCH` request is sent).
+- Saving requires a completed analysis and writes through the backend (`POST /api/briefs` with an `Idempotency-Key` header); the frontend never talks to the database directly.
+- After saving, toggling a deliverable checkbox or updating the project title persists to MongoDB via a serialized `PATCH /api/briefs/:id` queue with `If-Unmodified-Since` optimistic-concurrency checking.
 
 ### Not implemented
 
-See [Current Limitations and Future Improvements](#18-current-limitations-and-future-improvements) for the full list, including inline editing of results, a Saved Briefs management screen, user authentication, and persisting deliverable toggles.
+See [Current Limitations and Future Improvements](#18-current-limitations-and-future-improvements) for the full list, including inline editing of individual requirement items/questions and user authentication.
 
 ---
 
@@ -265,11 +265,9 @@ BriefReady/
 │   ├── src/
 │   │   ├── config/
 │   │   │   ├── database.js              # Mongoose connection, status, and redacted logging
-│   │   │   ├── env.js                   # Central environment parsing and limits
-│   │   │   └── gemini.js                # Legacy helper, not wired into app.js
+│   │   │   └── env.js                   # Central environment parsing and limits
 │   │   ├── controllers/
 │   │   │   ├── analysis.controller.js   # POST /api/analyze handler
-│   │   │   ├── analysisController.js    # Legacy handler, not wired into the app
 │   │   │   ├── brief.controller.js      # Brief CRUD handlers
 │   │   │   └── health.controller.js     # Public health and protected health details
 │   │   ├── middleware/
@@ -279,19 +277,13 @@ BriefReady/
 │   │   │   └── validate.middleware.js   # Zod validation for body, query, params
 │   │   ├── models/
 │   │   │   └── Brief.js                 # Mongoose brief schema and indexes
-│   │   ├── prompts/
-│   │   │   └── analysisPrompt.js        # Legacy prompt module, not wired into the app
 │   │   ├── routes/
 │   │   │   ├── analysis.routes.js
-│   │   │   ├── analysisRoutes.js        # Legacy router, not mounted
 │   │   │   ├── brief.routes.js
 │   │   │   └── health.routes.js
-│   │   ├── schemas/
-│   │   │   └── analysisSchema.js        # Legacy schema, not wired into the app
 │   │   ├── services/
 │   │   │   ├── ai.service.js            # Provider adapter, retries, circuit breaker
 │   │   │   ├── analysis.service.js      # Analysis orchestration + validation retries
-│   │   │   ├── analysisService.js       # Legacy service, not wired into the app
 │   │   │   ├── brief.service.js         # MongoDB CRUD
 │   │   │   ├── prompt.service.js        # System/user prompts and delimiter neutralising
 │   │   │   └── validation.service.js    # Zod + verbatim-evidence validation
@@ -311,6 +303,7 @@ BriefReady/
 │   │   ├── ai-qa.suite.test.js
 │   │   ├── analysis.api.test.js
 │   │   ├── briefs.api.test.js
+│   │   ├── integration.contract.test.js
 │   │   ├── reliability.test.js
 │   │   ├── security.test.js
 │   │   └── validation.test.js
@@ -342,6 +335,7 @@ BriefReady/
 │   │   │       ├── RequirementColumn.jsx
 │   │   │       ├── RequirementInputForm.jsx
 │   │   │       ├── RequirementsBoard.jsx
+│   │   │       ├── SavedBriefsSection.jsx
 │   │   │       └── StatusBanner.jsx
 │   │   ├── config/
 │   │   │   └── env.js                   # Reads VITE_* variables into APP_CONFIG
@@ -367,9 +361,9 @@ BriefReady/
 
 > **Notes on repository state**
 >
-> - The files marked "legacy" above are present in the repository but are **not imported by `app.js` or `server.js`**. The running backend uses `analysis.routes.js` → `analysis.controller.js` → `analysis.service.js` → `ai.service.js`. In particular, `src/config/gemini.js` imports `@google/genai` (not listed in `package.json`) and reads `GEMINI_API_KEY` / `GEMINI_MODEL`; it is not part of the running server. The supported Gemini configuration is `LLM_PROVIDER=gemini` with `LLM_API_KEY` and `LLM_MODEL`.
-> - `backend/README.md` mentions a `VITE_API_URL` frontend variable. The frontend code actually reads `VITE_API_BASE_URL` (backend origin, without `/api`). Use `VITE_API_BASE_URL`.
-> - The two sub-project READMEs (`frontend/README.md`, `backend/README.md`) are kept as detailed references. Where they conflict with the source code, this root README follows the source code.
+> - The running backend uses `analysis.routes.js` → `analysis.controller.js` → `analysis.service.js` → `ai.service.js`. Legacy duplicate files previously discussed during development have been removed. The supported Gemini configuration is `LLM_PROVIDER=gemini` with `LLM_API_KEY` and `LLM_MODEL`.
+> - Both `frontend/` and `backend/README.md` use `VITE_API_BASE_URL` (backend origin, without `/api`).
+> - This root README tracks the active source code directly.
 
 ---
 
@@ -532,7 +526,7 @@ POST https://generativelanguage.googleapis.com/v1beta/models/{LLM_MODEL}:generat
 Header: x-goog-api-key: <LLM_API_KEY>
 ```
 
-> Do not configure `GEMINI_API_KEY` or `GEMINI_MODEL`. Those names appear only in the unwired legacy file `src/config/gemini.js` and are not read by the running server.
+> Do not configure `GEMINI_API_KEY` or `GEMINI_MODEL`. Those legacy names are not read by the running server; always use `LLM_PROVIDER=gemini`, `LLM_API_KEY`, and `LLM_MODEL`.
 
 ### Frontend variables
 
@@ -565,15 +559,15 @@ Base path: `/api`. All responses are JSON with the envelope `{ "success": true, 
 | Method | Path | Implemented by backend | Called by frontend |
 | --- | --- | --- | --- |
 | `POST` | `/api/analyze` | Yes | Yes |
-| `POST` | `/api/briefs` | Yes | Yes |
-| `GET` | `/api/briefs` | Yes | No |
-| `GET` | `/api/briefs/:id` | Yes | No |
-| `PATCH` | `/api/briefs/:id` | Yes | No |
-| `DELETE` | `/api/briefs/:id` | Yes | No |
+| `POST` | `/api/briefs` | Yes | Yes (`Idempotency-Key`) |
+| `GET` | `/api/briefs` | Yes | Yes (wrapper in `briefApi.js`) |
+| `GET` | `/api/briefs/:id` | Yes | Yes (wrapper in `briefApi.js`) |
+| `PATCH` | `/api/briefs/:id` | Yes | Yes (`If-Unmodified-Since`) |
+| `DELETE` | `/api/briefs/:id` | Yes | Yes (wrapper in `briefApi.js`) |
 | `GET` | `/api/health` | Yes | No |
 | `GET` | `/api/health/details` | Yes | No |
 
-The frontend (`frontend/src/services/briefApi.js`) calls only `POST /api/analyze` and `POST /api/briefs`. The remaining endpoints are implemented and tested on the backend but have no UI.
+The frontend (`frontend/src/components/workspace/SavedBriefsSection.jsx` and `frontend/src/services/briefApi.js`) calls all analysis and brief CRUD endpoints (`POST /api/analyze`, `POST /api/briefs` with `Idempotency-Key`, `GET /api/briefs`, `GET /api/briefs/:id`, `PATCH /api/briefs/:id` with `If-Unmodified-Since`, and `DELETE /api/briefs/:id`).
 
 ### `POST /api/analyze`
 
@@ -1171,26 +1165,18 @@ In production, set `FRONTEND_URL` to the deployed frontend origin, for example `
 ### Current limitations
 
 - **No user authentication or ownership.** All briefs are in one shared collection; there are no accounts, and brief endpoints are not restricted per user.
-- **No Saved Briefs management interface.** The frontend only creates briefs. It cannot list, open, search, edit, or delete saved briefs, even though those API endpoints exist.
-- **Generated results are read-only in the UI.** Requirement items, questions, and deliverables cannot be edited inline; only the input fields before analysis and the deliverable checkboxes are interactive.
-- **Deliverable completion is not persisted after saving.** Toggling a deliverable updates local state only. There is no `PATCH` request, so toggles made after a save are not stored, and toggles made before a save are stored only as part of that save.
-- **No duplicate-save protection across sessions.** Duplicate-save prevention is client-side (button guard and analysis signature). The backend's `Idempotency-Key` support is not used by the frontend.
-- **No automated frontend tests or lint script.** Frontend verification relies on the production build and manual checks.
+- **Generated results are mostly read-only in the UI.** Project title and deliverable completion checkboxes are editable and persisted via `PATCH /api/briefs/:id`, while individual requirement items, clarification questions, and summary cannot yet be edited inline.
+- **No automated frontend tests or lint script.** Frontend verification relies on the production build, contract integration tests, and manual browser checks.
 - **AI quality depends on the provider and model.** Validation blocks malformed output and fabricated quotes, but classification quality and the usefulness of questions and deliverables still require human review.
 - **The provider must be configured separately.** Out of the box, without `LLM_PROVIDER` and `LLM_API_KEY`, `POST /api/analyze` returns `503 AI_UNAVAILABLE`.
 - **No streaming responses.** Analysis is a single request/response; the UI waits with loading states until the full brief arrives.
-- **Legacy unused files remain in the backend source tree** (listed in [Project Structure](#8-project-structure)). They are not imported and do not affect the running server, but they add confusion — for example `config/gemini.js` references an uninstalled package.
-- **Backend README has minor drift** (`VITE_API_URL` instead of `VITE_API_BASE_URL`, and mentions of frontend editing and Saved Briefs UI that are not implemented).
 
 ### Future improvements
 
-- Inline editing of generated requirements, questions, and deliverables before saving.
-- A Saved Briefs management view (list, search, open, update, delete) using the existing endpoints.
+- Inline editing of generated requirements, questions, and summary before saving.
 - User authentication and per-user ownership of briefs.
-- Persistent deliverable completion updates via `PATCH /api/briefs/:id` (and sending `Idempotency-Key` from the frontend).
 - Live AI quality benchmarks across providers and models, and more provider options.
 - Additional validation coverage and an automated frontend test setup.
-- Removal or consolidation of the legacy unused backend files.
 
 These are not implemented today and should not be treated as existing features.
 

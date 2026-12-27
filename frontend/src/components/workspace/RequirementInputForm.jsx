@@ -33,8 +33,18 @@ export function RequirementInputForm({
   const trimmedLength = trimmed.length;
   const wordCount = trimmed ? trimmed.split(/\s+/).length : 0;
   const remainingChars = Math.max(0, APP_CONFIG.minRequirementsLength - trimmedLength);
-  const meetsMinimum = trimmedLength >= APP_CONFIG.minRequirementsLength;
+  const exceedsMaximum = charCount > APP_CONFIG.maxRequirementsLength;
+  const nearMaximum = charCount >= APP_CONFIG.maxRequirementsLength * 0.9;
+  const meetsMinimum = trimmedLength >= APP_CONFIG.minRequirementsLength && !exceedsMaximum;
   const hasValidationError = Boolean(validationError);
+  const showRetryAction = Boolean(
+    feedback &&
+      feedback.tone !== 'loading' &&
+      feedback.tone !== 'success' &&
+      feedback.tone !== 'warning' &&
+      !hasValidationError &&
+      !isLoading
+  );
 
   const handleFormSubmit = (event) => {
     event.preventDefault();
@@ -142,6 +152,7 @@ export function RequirementInputForm({
               onChange={(event) => onRequirementsChange(event.target.value)}
               onKeyDown={handleKeyDown}
               disabled={isLoading}
+              maxLength={APP_CONFIG.maxRequirementsLength}
               aria-invalid={hasValidationError}
               aria-describedby={
                 hasValidationError
@@ -179,8 +190,18 @@ export function RequirementInputForm({
                   |
                 </span>
                 <span>
-                  <strong className="font-semibold text-navy-900">{charCount}</strong>{' '}
-                  {charCount === 1 ? 'character' : 'characters'}
+                  <strong
+                    className={`font-semibold ${
+                      exceedsMaximum
+                        ? 'text-rose-700'
+                        : nearMaximum
+                          ? 'text-amber-700'
+                          : 'text-navy-900'
+                    }`}
+                  >
+                    {charCount.toLocaleString()}
+                  </strong>
+                  /{APP_CONFIG.maxRequirementsLength.toLocaleString()} characters
                 </span>
               </div>
 
@@ -207,6 +228,8 @@ export function RequirementInputForm({
                   title={feedback.title}
                   message={feedback.message}
                   onDismiss={onDismissFeedback}
+                  actionLabel={showRetryAction ? 'Try Again' : ''}
+                  onAction={showRetryAction ? onSubmit : null}
                 />
               </div>
             )}

@@ -38,11 +38,14 @@ export function Footer() {
             <a href="#results" className="text-slate-300 transition-colors hover:text-teal-300">
               Brief Results
             </a>
+            <a href="#saved-briefs" className="text-slate-300 transition-colors hover:text-teal-300">
+              Saved Briefs
+            </a>
           </div>
         </div>
 
         <div className="mt-10 flex flex-col gap-2 border-t border-navy-800 pt-6 text-xs text-slate-400 sm:flex-row sm:items-center sm:justify-between">
-          <p>&copy; {year} BriefReady. Frontend scaffold ready for backend API integration.</p>
+          <p>&copy; {year} BriefReady. AI-powered project requirements analysis and structured brief builder.</p>
           <p className="text-slate-500">Team-Rocket &middot; React &amp; Tailwind CSS</p>
         </div>
       </div>

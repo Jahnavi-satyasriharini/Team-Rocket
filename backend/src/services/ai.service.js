@@ -326,6 +326,16 @@ async function callOpenAiCompatible({ baseUrl, apiKey, model, systemPrompt, user
   return content;
 }
 
+export function extractGeminiResponseText(payload) {
+  const parts = payload?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return '';
+  return parts
+    .filter((part) => part && !part.thought && typeof part.text === 'string')
+    .map((part) => part.text)
+    .join('')
+    .trim();
+}
+
 async function callGemini({ baseUrl, apiKey, model, systemPrompt, userPrompt, timeoutMs, signal }) {
   const encodedModel = encodeURIComponent(model);
   const url = `${baseUrl}/models/${encodedModel}:generateContent`;
@@ -365,10 +375,7 @@ async function callGemini({ baseUrl, apiKey, model, systemPrompt, userPrompt, ti
   }
 
   const payload = await parseProviderPayload(response, 'gemini');
-  const text = payload?.candidates?.[0]?.content?.parts
-    ?.map((part) => part?.text || '')
-    .join('')
-    .trim();
+  const text = extractGeminiResponseText(payload);
 
   if (!text) {
     const blockReason = payload?.promptFeedback?.blockReason;
