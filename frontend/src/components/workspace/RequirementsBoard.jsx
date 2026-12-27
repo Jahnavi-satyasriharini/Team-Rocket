@@ -75,6 +75,9 @@ export function RequirementsBoard({
   isSaving = false,
   saveFeedback = null,
   savedBriefId = null,
+  isEditingTitle = false,
+  onStartTitleEdit,
+  onCancelTitleEdit,
 }) {
   const hasAnalysis = Boolean(result);
   const isSaved = Boolean(savedBriefId);
@@ -222,25 +225,67 @@ export function RequirementsBoard({
               </div>
 
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center lg:shrink-0">
-                {onSaveBrief && (
-                  <Button
-                    type="button"
-                    variant="primary"
-                    size="sm"
-                    onClick={onSaveBrief}
-                    disabled={isSaving || isSaved}
-                    isLoading={isSaving}
-                    className="w-full sm:w-auto"
-                  >
-                    {!isSaving &&
-                      (isSaved ? (
-                        <IconCheck className="h-4 w-4" />
+                {onSaveBrief &&
+                  (isSaved ? (
+                    <>
+                      <span
+                        role="status"
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-full border border-teal-200 bg-teal-50 px-3.5 py-2 text-xs font-semibold text-teal-800 sm:w-auto"
+                      >
+                        <IconCheck className="h-4 w-4" aria-hidden="true" />
+                        Saved
+                      </span>
+                      {isEditingTitle ? (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          onClick={onSaveBrief}
+                          disabled={isSaving}
+                          isLoading={isSaving}
+                          className="w-full sm:w-auto"
+                        >
+                          {isSaving ? 'Saving update…' : 'Save Update'}
+                        </Button>
                       ) : (
-                        <IconClipboardCheck className="h-4 w-4" />
-                      ))}
-                    {isSaving ? 'Saving...' : isSaved ? 'Saved' : 'Save Brief'}
-                  </Button>
-                )}
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          onClick={onStartTitleEdit}
+                          disabled={isSaving}
+                          className="w-full sm:w-auto"
+                        >
+                          Update
+                        </Button>
+                      )}
+                      {isEditingTitle && onCancelTitleEdit && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          onClick={onCancelTitleEdit}
+                          disabled={isSaving}
+                          className="w-full sm:w-auto"
+                        >
+                          Cancel
+                        </Button>
+                      )}
+                    </>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      onClick={onSaveBrief}
+                      disabled={isSaving}
+                      isLoading={isSaving}
+                      className="w-full sm:w-auto"
+                    >
+                      {!isSaving && <IconClipboardCheck className="h-4 w-4" />}
+                      {isSaving ? 'Saving...' : 'Save Brief'}
+                    </Button>
+                  ))}
                 <Button
                   type="button"
                   variant="secondary"

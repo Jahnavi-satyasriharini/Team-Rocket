@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { Navbar } from './components/layout/Navbar.jsx';
 import { Footer } from './components/layout/Footer.jsx';
 import { HeroSection } from './components/landing/HeroSection.jsx';
@@ -27,8 +28,32 @@ export default function App() {
     isSaving,
     saveFeedback,
     savedBriefId,
+    isEditingTitle,
+    startTitleEdit,
+    cancelTitleEdit,
     formResetKey,
   } = useBriefAnalysis();
+
+  const titleInputRef = useRef(null);
+
+  // When Update (title-editing mode) is entered, smooth-scroll to the existing
+  // title input and focus it after the edit-mode render commits.
+  useEffect(() => {
+    if (!isEditingTitle) return;
+    const input = titleInputRef.current;
+    if (!input) return;
+    input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const frameId = window.requestAnimationFrame(() => {
+      input.focus({ preventScroll: true });
+      const end = input.value.length;
+      try {
+        input.setSelectionRange(end, end);
+      } catch {
+        // Non-text inputs don't support selection ranges; focus alone suffices.
+      }
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [isEditingTitle]);
 
   const handleSubmit = async () => {
     const succeeded = await submitAnalysis();
@@ -70,6 +95,8 @@ export default function App() {
           onDismissFeedback={clearFeedback}
           onSubmit={handleSubmit}
           onReset={resetForm}
+          titleInputRef={titleInputRef}
+          isEditingTitle={isEditingTitle}
         />
 
         <RequirementsBoard
@@ -82,6 +109,9 @@ export default function App() {
           isSaving={isSaving}
           saveFeedback={saveFeedback}
           savedBriefId={savedBriefId}
+          isEditingTitle={isEditingTitle}
+          onStartTitleEdit={startTitleEdit}
+          onCancelTitleEdit={cancelTitleEdit}
         />
 
         <ResultsSection

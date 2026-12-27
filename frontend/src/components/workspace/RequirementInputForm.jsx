@@ -1,6 +1,5 @@
 import { APP_CONFIG } from '../../config/env.js';
 import { Button } from '../ui/Button.jsx';
-import { Badge } from '../ui/Badge.jsx';
 import { SectionHeader } from '../ui/SectionHeader.jsx';
 import { StatusBanner } from './StatusBanner.jsx';
 import {
@@ -26,6 +25,8 @@ export function RequirementInputForm({
   onDismissFeedback,
   onSubmit,
   onReset,
+  titleInputRef,
+  isEditingTitle = false,
 }) {
   const trimmed = requirements.trim();
   const charCount = requirements.length;
@@ -57,14 +58,6 @@ export function RequirementInputForm({
           eyebrow="Input Workspace"
           title="Paste your project requirements"
           description="Provide rough notes, emails, or client messages below. BriefReady sends your text directly to the configured analysis API to build a structured project brief."
-          action={
-            <Badge
-              variant="navy"
-              className="px-3 py-1 font-mono text-[11px] font-medium normal-case tracking-normal"
-            >
-              POST {APP_CONFIG.analyzeEndpoint}
-            </Badge>
-          }
         />
 
         <form
@@ -74,7 +67,11 @@ export function RequirementInputForm({
           noValidate
         >
           {/* Optional Project Title */}
-          <div className="border-b border-slate-100 bg-navy-50/50 px-5 py-4 sm:px-6 sm:py-5">
+          <div
+            className={`border-b border-slate-100 bg-navy-50/50 px-5 py-4 transition-shadow sm:px-6 sm:py-5 ${
+              isEditingTitle ? 'ring-4 ring-inset ring-teal-500/25' : ''
+            }`}
+          >
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <label
                 htmlFor="project-title"
@@ -93,6 +90,7 @@ export function RequirementInputForm({
             </div>
 
             <input
+              ref={titleInputRef}
               id="project-title"
               type="text"
               value={title}
@@ -104,7 +102,9 @@ export function RequirementInputForm({
               className="mt-2 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-navy-900 placeholder:text-slate-400 transition-colors focus:border-teal-500 focus:outline-none focus:ring-4 focus:ring-teal-500/15 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
             />
             <p id="project-title-hint" className="mt-1.5 text-xs text-slate-500">
-              Add a short name to identify this request when your brief is generated.
+              {isEditingTitle
+                ? 'Editing the saved title — click Save Update on the brief above to PATCH the existing brief.'
+                : 'Add a short name to identify this request when your brief is generated.'}
             </p>
           </div>
 
