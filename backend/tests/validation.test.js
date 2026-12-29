@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { buildAnalysisUserPrompt } from '../src/services/prompt.service.js';
 import {
+  extractJsonString,
   findVerbatimEvidenceSpan,
   validateAnalysisOutput,
 } from '../src/services/validation.service.js';
@@ -251,5 +252,98 @@ describe('validation.service — anti-hallucination & contract checks', () => {
     const closeCount = (prompt.match(/<\/USER_PROJECT_REQUEST>/gi) || []).length;
     assert.equal(closeCount, 1);
     assert.ok(prompt.includes('&lt;/USER_PROJECT_REQUEST&gt;'));
+  });
+
+  it('rejects duplicate requirement titles across confirmed and unclear groups', () => {
+    const payload = makeValidPayload({
+      confirmed: [
+        {
+          id: 'R1',
+          title: 'Portfolio Design',
+          details: 'A portfolio design is requested.',
+          category: 'Design',
+          evidence: 'modern portfolio website',
+        },
+      ],
+      unclear: [
+        {
+          id: 'R2',
+          title: '  portfolio   design ',
+          details: 'Design style needs clarification.',
+          category: 'Design',
+          evidence: 'modern',
+          reason: 'No style references were provided.',
+        },
+      ],
+    });
+    const result = validateAnalysisOutput(payload, SAMPLE_REQUEST);
+    assert.equal(result.valid, false);
+    assert.ok(
+      result.errors.some((e) => /unclear\[0\].*duplicates a confirmed requirement title/i.test(e))
+    );
+  });
+
+  it('rejects assumption-based words and TBD/TBA phrasing in confirmed titles', () => {
+    for (const badTitle of [
+      'Hosting (TBD)',
+      'Assumed mobile layout',
+      'Payment gateway TBA',
+      'Launch date to be confirmed',
+      'Analytics assumption',
+    ]) {
+      const payload = makeValidPayload({
+        confirmed: [
+          {
+            id: 'R1',
+            title: badTitle,
+            details: 'Explicitly requested feature.',
+            category: 'Scope',
+            evidence: 'portfolio website',
+          },
+        ],
+      });
+      const result = validateAnalysisOutput(payload, SAMPLE_REQUEST);
+      assert.equal(result.valid, false, `Expected rejection for title "${badTitle}"`);
+      assert.ok(
+        result.errors.some((e) => /confirmed\[0\].*title appears to describe/i.test(e)),
+        `Expected title-assumption error for "${badTitle}": ${JSON.stringify(result.errors)}`
+      );
+    }
+  });
+
+  it('rejects empty, whitespace-only, and omitted summary values', () => {
+    for (const summaryValue of ['', '   \n\t  ', undefined]) {
+      const payload = makeValidPayload();
+      if (summaryValue === undefined) {
+        delete payload.summary;
+      } else {
+        payload.summary = summaryValue;
+      }
+      const result = validateAnalysisOutput(payload, SAMPLE_REQUEST);
+      assert.equal(result.valid, false);
+      assert.ok(result.errors.some((e) => /summary:.*non-empty/i.test(e)));
+    }
+  });
+
+  it('extractJsonString handles BOMs, fenced blocks with surrounding prose, and braces inside strings', () => {
+    const valid = makeValidPayload({
+      summary: 'Summary with literal } brace and "quotes" inside.',
+    });
+    const json = JSON.stringify(valid);
+
+    assert.equal(extractJsonString(`\uFEFF  ${json}  `), json);
+
+    const fencedWithProse = `Here is the analysis:\n\`\`\`json\n${json}\n\`\`\`\nHope this helps!`;
+    assert.equal(extractJsonString(fencedWithProse), json);
+    assert.equal(validateAnalysisOutput(fencedWithProse, SAMPLE_REQUEST).valid, true);
+
+    const proseWrapped = `Analysis output follows: ${json} — end of response.`;
+    assert.equal(extractJsonString(proseWrapped), json);
+    assert.equal(validateAnalysisOutput(proseWrapped, SAMPLE_REQUEST).valid, true);
+
+    // Rejects arrays, concatenated objects, and broken JSON
+    assert.equal(extractJsonString('[1, 2, 3]'), null);
+    assert.equal(validateAnalysisOutput('{"a":1} {"b":2}', SAMPLE_REQUEST).valid, false);
+    assert.equal(extractJsonString('Prefix {not valid json} suffix'), null);
   });
 });

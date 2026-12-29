@@ -1,18 +1,53 @@
 import { APP_CONFIG } from '../config/env.js';
 import { normalizeAnalysisResponse } from '../types/briefContract.js';
 
+const SAFE_SERVER_CODE_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
+
 export class BriefApiError extends Error {
   /**
    * @param {string} message
    * @param {'NETWORK_ERROR' | 'TIMEOUT' | 'HTTP_ERROR' | 'INVALID_RESPONSE' | 'ABORTED'} code
    * @param {number | null} [status]
+   * @param {string | null} [serverCode]
    */
-  constructor(message, code, status = null) {
+  constructor(message, code, status = null, serverCode = null) {
     super(message);
     this.name = 'BriefApiError';
     this.code = code;
     this.status = status;
+    this.serverCode =
+      typeof serverCode === 'string' && SAFE_SERVER_CODE_PATTERN.test(serverCode.trim())
+        ? serverCode.trim()
+        : null;
   }
+}
+
+/**
+ * Safely extracts a validated machine-readable backend error code and human-readable
+ * message from a parsed JSON error body. Returns nulls/empty strings for malformed,
+ * missing, or non-object payloads.
+ *
+ * @param {unknown} payload
+ * @returns {{ serverCode: string | null, serverMessage: string }}
+ */
+export function extractServerErrorDetails(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { serverCode: null, serverMessage: '' };
+  }
+
+  const rawCode = typeof payload.code === 'string' ? payload.code.trim() : '';
+  const serverCode = SAFE_SERVER_CODE_PATTERN.test(rawCode) ? rawCode : null;
+
+  const serverMessage =
+    typeof payload.message === 'string'
+      ? payload.message
+      : typeof payload.detail === 'string'
+        ? payload.detail
+        : typeof payload.error === 'string'
+          ? payload.error
+          : '';
+
+  return { serverCode, serverMessage };
 }
 
 /**
@@ -58,21 +93,22 @@ export async function analyzeProjectRequest({ title = '', requirements, signal }
     const isJson = contentType.includes('application/json');
 
     if (!response.ok) {
-      let serverMessage = '';
+      let errorBody = null;
       if (isJson) {
         try {
-          const errorBody = await response.json();
-          serverMessage = errorBody?.message || errorBody?.detail || errorBody?.error || '';
+          errorBody = await response.json();
         } catch {
-          serverMessage = '';
+          errorBody = null;
         }
       }
+      const { serverCode, serverMessage } = extractServerErrorDetails(errorBody);
 
       if (response.status === 404 && !APP_CONFIG.apiBaseUrl) {
         throw new BriefApiError(
           `The analysis endpoint (${APP_CONFIG.analyzeUrl}) is not connected yet. Configure VITE_API_BASE_URL in .env or enable the Vite proxy once the backend server is ready.`,
           'HTTP_ERROR',
-          response.status
+          response.status,
+          serverCode
         );
       }
 
@@ -80,7 +116,8 @@ export async function analyzeProjectRequest({ title = '', requirements, signal }
         serverMessage ||
           `The backend returned HTTP ${response.status} while processing your request.`,
         'HTTP_ERROR',
-        response.status
+        response.status,
+        serverCode
       );
     }
 
@@ -92,7 +129,17 @@ export async function analyzeProjectRequest({ title = '', requirements, signal }
       );
     }
 
-    const rawPayload = await response.json();
+    let rawPayload;
+    try {
+      rawPayload = await response.json();
+    } catch {
+      throw new BriefApiError(
+        'The backend API responded with malformed JSON. Expected structured JSON analysis data.',
+        'INVALID_RESPONSE',
+        response.status
+      );
+    }
+
     const normalized = normalizeAnalysisResponse(rawPayload);
 
     if (!normalized) {
@@ -222,11 +269,11 @@ async function briefsRequest({ method, path, body, signal, extraHeaders = {}, la
     let payload = null;
     if (isJson) { try { payload = await response.json(); } catch { payload = null; } }
     if (!response.ok || payload?.success === false) {
-      const serverMessage = payload?.message || payload?.detail || payload?.error || '';
+      const { serverCode, serverMessage } = extractServerErrorDetails(payload);
       if (response.status === 404 && !APP_CONFIG.apiBaseUrl && method !== 'GET') {
-        throw new BriefApiError(`The briefs endpoint (${url}) was not found. Check that the backend is running.`, 'HTTP_ERROR', response.status);
+        throw new BriefApiError(`The briefs endpoint (${url}) was not found. Check that the backend is running.`, 'HTTP_ERROR', response.status, serverCode);
       }
-      throw new BriefApiError(serverMessage || `The backend returned HTTP ${response.status} while processing the ${label}.`, 'HTTP_ERROR', response.status);
+      throw new BriefApiError(serverMessage || `The backend returned HTTP ${response.status} while processing the ${label}.`, 'HTTP_ERROR', response.status, serverCode);
     }
     if (!payload || typeof payload.data !== 'object' || payload.data === null) {
       throw new BriefApiError(`The backend API responded without ${label} data.`, 'INVALID_RESPONSE', response.status);
@@ -317,20 +364,22 @@ export async function saveBrief({ title = '', originalRequest, analysis, signal,
     }
 
     if (!response.ok || !payload?.success) {
-      const serverMessage = payload?.message || payload?.detail || payload?.error || '';
+      const { serverCode, serverMessage } = extractServerErrorDetails(payload);
 
       if (response.status === 404 && !APP_CONFIG.apiBaseUrl) {
         throw new BriefApiError(
           `The briefs endpoint (${saveUrl}) was not found. Check that the backend is running and the Vite proxy targets its port.`,
           'HTTP_ERROR',
-          response.status
+          response.status,
+          serverCode
         );
       }
 
       throw new BriefApiError(
         serverMessage || `The backend returned HTTP ${response.status} while saving the brief.`,
         'HTTP_ERROR',
-        response.status
+        response.status,
+        serverCode
       );
     }
 

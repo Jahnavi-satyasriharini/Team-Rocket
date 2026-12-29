@@ -1,6 +1,28 @@
 import { AppError } from '../utils/appError.js';
 import { sendError } from '../utils/apiResponse.js';
-import { logger } from '../utils/logger.js';
+import { logger, redactSensitiveText } from '../utils/logger.js';
+
+const MAX_LOGGED_VALIDATION_ERRORS = 5;
+const MAX_LOGGED_ERROR_LENGTH = 160;
+
+/**
+ * Strips quoted user-derived text and redacts sensitive patterns from validation
+ * diagnostic strings so ANALYSIS_FAILED logs remain actionable without leaking
+ * raw prompt content, titles, or credentials.
+ */
+export function sanitizeValidationErrorsForLog(validationErrors) {
+  if (!Array.isArray(validationErrors)) {
+    return [];
+  }
+
+  return validationErrors.slice(0, MAX_LOGGED_VALIDATION_ERRORS).map((entry) => {
+    const withoutQuotes = String(entry ?? '').replace(/"[^"]*"/g, '"[REDACTED]"');
+    const redacted = redactSensitiveText(withoutQuotes).replace(/\s+/g, ' ').trim();
+    return redacted.length > MAX_LOGGED_ERROR_LENGTH
+      ? `${redacted.slice(0, MAX_LOGGED_ERROR_LENGTH)}…`
+      : redacted;
+  });
+}
 
 export function notFoundHandler(req, _res, next) {
   next(new AppError(`Route not found: ${req.method} ${req.originalUrl}`, 404, 'NOT_FOUND'));
@@ -15,6 +37,19 @@ export function errorHandler(err, req, res, _next) {
   if (err instanceof AppError) {
     // Store error code on res.locals so requestContextMiddleware logs a single structured line.
     res.locals.errorCode = err.code;
+
+    if (err.code === 'ANALYSIS_FAILED') {
+      const rawErrors = err.details?.validationErrors;
+      logger.error('AI analysis failed after validation attempts.', {
+        requestId: req.requestId || null,
+        method: req.method,
+        path: req.path,
+        code: err.code,
+        validationErrorCount: Array.isArray(rawErrors) ? rawErrors.length : 0,
+        validationErrors: sanitizeValidationErrorsForLog(rawErrors),
+      });
+    }
+
     return sendError(res, err.statusCode, err.code, err.message);
   }
 

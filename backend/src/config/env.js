@@ -63,6 +63,9 @@ export const env = Object.freeze({
     // Full BriefReady analyses generate a multi-array JSON document (often 700+
     // output tokens) and can legitimately take 20-60s on Gemini's free tier.
     timeoutMs: parsePositiveInt(process.env.LLM_TIMEOUT_MS, 60000),
+    // Shared overall deadline across all validation and transient retries for one analysis.
+    // Defaults below the server requestTimeout cap (120s) and frontend timeout (150s).
+    totalBudgetMs: Math.min(parsePositiveInt(process.env.LLM_TOTAL_BUDGET_MS, 110000), 115000),
     maxRetries: Math.min(parseNonNegativeInt(process.env.LLM_MAX_RETRIES, 2), 3),
     // Retries for retryable provider responses (408/429/5xx, e.g. Gemini 503 overload).
     // Kept separate from validation retries above so permanent 4xx errors are never retried.
