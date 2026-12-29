@@ -208,9 +208,11 @@ Frontend `VITE_*` values are compiled into the browser bundle and are **public**
 | Results overview & distribution | `RequirementsBoard.jsx` | Shows project title (or "Project Brief"), summary, total classified items, a proportional distribution meter, and a count legend. |
 | Requirement filtering | `RequirementsBoard.jsx` | Tab list: All, Confirmed, Unclear, Missing. Active filter resets to All when the analysis result changes or the board remounts. |
 | Clarification questions | `ClarificationQuestions.jsx` | Ordered list with question, optional context, priority badge (`High`/`Medium`/`Low`), and optional `Ref: <relatedRequirementId>` badge. Loading skeleton and empty state. |
-| Deliverables checklist | `DeliverablesChecklist.jsx`, `useBriefAnalysis.js` | Checklist with completion toggle (`toggleDeliverable`), progress bar, completed/total count badge, description, and phase badge. New analyses return `completed: false`. Completion toggles are local UI state and are **not** persisted to an already-saved brief. |
+| Deliverables checklist | `DeliverablesChecklist.jsx`, `useBriefAnalysis.js` | Checklist with completion toggle (`toggleDeliverable`), progress bar, completed/total count badge, description, and phase badge. New analyses return `completed: false`. On an already-saved brief, toggles **are persisted** via a serialized `PATCH /api/briefs/:id` queue (one request in flight, rapid toggles coalesced, `If-Unmodified-Since` optimistic concurrency); toggles made before saving are stored as part of the save. |
 | Copy Brief | `RequirementsBoard.jsx` | Formats the current title, summary, all requirement sections, clarification questions, and deliverables as plain text and writes it to the clipboard via `navigator.clipboard.writeText`. Shows success or a manual-copy fallback error; the message clears after ~2.8 seconds. |
-| Save Brief | `RequirementsBoard.jsx`, `useBriefAnalysis.js`, `briefApi.js` | Sends `POST /api/briefs` with the mapped brief payload. Shows `Saving...`, then `Saved`, with inline success/error status feedback. Requires a completed analysis. Persistence is handled by the backend/MongoDB. |
+| Save Brief | `RequirementsBoard.jsx`, `useBriefAnalysis.js`, `briefApi.js` | Sends `POST /api/briefs` (with an `Idempotency-Key` header reused on retries) with the mapped brief payload. Shows `Saving...`, then `Saved`, with inline success/error status feedback. Requires a completed analysis. Persistence is handled by the backend/MongoDB. After a successful save, the Saved Briefs list refreshes so the new brief appears there. |
+| Project-title editing (saved brief) | `RequirementsBoard.jsx`, `useBriefAnalysis.js` | After saving, **Update** switches the existing title input into edit mode; **Save Update** persists via `PATCH /api/briefs/:id`, **Cancel** restores the last saved title without sending a request. |
+| Saved Briefs section | `SavedBriefsSection.jsx`, `useBriefAnalysis.js`, `briefApi.js`, `App.jsx` | Automatically loaded from `GET /api/briefs` on page mount. Cards show title, summary, status counts, deliverable progress, and last-updated date, with a total-count badge. **Search** filters by title (submit-triggered; backend does an escaped case-insensitive match). **Open Brief** (`GET /api/briefs/:id`) restores the brief into the workspace — title, requirements, results, and saved-brief id/`updatedAt` — so title edits and checklist toggles keep syncing via `PATCH`; the open brief is badged and its button reads **Reload**. **Delete** uses an inline two-step confirmation (`DELETE /api/briefs/:id`); deleting the open brief clears the workspace save state. The section requests **12 briefs per load and has no pagination controls**, so briefs beyond the first 12 are not reachable from the UI. Loading (skeleton cards), empty ("No saved briefs yet"), search-empty ("No saved briefs match your search"), and error states are all rendered. |
 | Duplicate-save protection | `useBriefAnalysis.js` | A synchronous `isSavingRef` guard blocks double clicks; a stored analysis signature blocks saving the same analysis twice (deliverable completion flags are excluded so toggling them after saving still counts as the same analysis). Save context tokens ignore stale responses. State resets on a new analysis or New Brief. |
 | New Brief | `App.jsx`, `useBriefAnalysis.js` | Calls `resetForm()`, clears title, requirements, result, validation/feedback banners, status, and save state; increments `formResetKey` to remount the input form and board (clearing inputs, filters, and board-local UI state); scrolls to `#analyze`; focuses the empty Project Title field. |
 | Clear | `RequirementInputForm.jsx` (`onReset`) | Calls the same `resetForm()` state reset (no scroll/focus). Disabled while loading or when there is nothing to reset. |
@@ -222,13 +224,11 @@ Frontend `VITE_*` values are compiled into the browser bundle and are **public**
 
 These are **not** present in the current frontend code and should not be assumed to exist:
 
-- **Inline editing of the generated brief** — requirement items, questions, and deliverables are read-only in the results board/checklist; only the pre-analysis input fields and deliverable completion toggles are interactive.
-- **Saved Briefs management UI** — there is no list, search, pagination, open/load, update, or delete screen. The frontend only calls `POST /api/briefs`; backend `GET`, `PATCH`, and `DELETE` routes are unused by the UI.
-- **Persisting deliverable toggles to a saved brief** — toggling is local state only; no `PATCH` request is sent.
-- **Editing title/requirements after analysis** — the input fields remain editable in the workspace, but changes are applied only when a new analysis is submitted; there is no inline result editor.
-- **User authentication / accounts / ownership UI** — not present.
-- **Automated frontend tests** — not configured.
-- **Idempotency-Key header for saves** — the backend supports `Idempotency-Key`, but the frontend does not send it; duplicate-save protection is client-side only.
+- **Inline editing of generated requirement items, questions, and summary** — confirmed/unclear/missing items, clarification questions, and the summary are read-only in the results board; the editable elements are the pre-analysis input fields, the saved brief's project title, and the deliverable completion toggles.
+- **Pagination controls for Saved Briefs** — the section loads the first 12 briefs (`GET /api/briefs?page=1&limit=12`) and offers no pager, so older briefs beyond that page cannot be reached from the UI (they remain available via the API).
+- **Persisting unsaved workspace state across refresh** — the current (unsaved) analysis lives only in React state (nothing in `localStorage`/`sessionStorage`); after a refresh, reopen a persisted brief from the Saved Briefs section.
+- **User authentication / accounts / ownership UI** — not present; briefs live in a single shared collection, so anyone who can reach the API can list, modify, or delete them.
+- **Automated frontend tests** — not configured (no frontend test runner; verification relies on the production build, backend contract tests, and manual checks).
 
 ## Frontend-Backend Integration
 
@@ -251,7 +251,12 @@ These are **not** present in the current frontend code and should not be assumed
 | `POST` | `${VITE_API_BASE_URL}/api/analyze` | `analyzeProjectRequest` | Analyze raw project requirements |
 | `POST` | `${VITE_API_BASE_URL}/api/briefs` | `saveBrief` | Persist an analyzed brief through the backend/MongoDB |
 
-Backend routes not called by the frontend: `GET /api/health`, `GET /api/briefs`, `GET /api/briefs/:id`, `PATCH /api/briefs/:id`, `DELETE /api/briefs/:id`.
+| `GET` | `${VITE_API_BASE_URL}/api/briefs?page=1&limit=12&search=<query>` | `listBriefs` (via `loadSavedBriefs`) | Load the Saved Briefs list (auto-loaded on mount; `search` only when a title query is submitted) |
+| `GET` | `${VITE_API_BASE_URL}/api/briefs/:id` | `getBrief` (via `openSavedBrief`) | Open a saved brief and restore it into the workspace |
+| `PATCH` | `${VITE_API_BASE_URL}/api/briefs/:id` | `updateBrief` (serialized update queue) | Persist project-title edits and deliverable toggles; sends `If-Unmodified-Since` for optimistic concurrency |
+| `DELETE` | `${VITE_API_BASE_URL}/api/briefs/:id` | `deleteBrief` (via `removeSavedBrief`) | Delete a saved brief after inline confirmation |
+
+Backend routes not called by the frontend: `GET /api/health` (health checks only).
 
 ### Analysis Request
 

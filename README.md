@@ -115,11 +115,14 @@ BriefReady converts an unstructured request into a structured brief in a single 
 ### Frontend behaviour worth knowing
 
 - Saving requires a completed analysis and writes through the backend (`POST /api/briefs` with an `Idempotency-Key` header); the frontend never talks to the database directly.
-- After saving, toggling a deliverable checkbox or updating the project title persists to MongoDB via a serialized `PATCH /api/briefs/:id` queue with `If-Unmodified-Since` optimistic-concurrency checking.
+- Deliverable completion toggles on an already-saved brief **are persisted**: toggling sends a serialized `PATCH /api/briefs/:id` update (with `If-Unmodified-Since` optimistic-concurrency protection), coalescing rapid toggles so the saved record matches the latest UI state. Toggles made before saving are stored as part of the save.
+- **Project-title editing**: after saving, the title can be edited and persisted with **Save Update** (`PATCH`); cancelling restores the last saved title.
+- **Saved Briefs section**: previously saved briefs can be listed, searched by title, reopened, and deleted with inline confirmation (calls `GET`/`DELETE /api/briefs`), so a saved brief survives a page refresh via this section.
+- **Authentication is not implemented**: there are no accounts or login, and briefs live in a single shared collection (see [Current Limitations](#18-current-limitations-and-future-improvements)). Do not enter private or sensitive project data in this demo.
 
 ### Not implemented
 
-See [Current Limitations and Future Improvements](#18-current-limitations-and-future-improvements) for the full list, including inline editing of individual requirement items/questions and user authentication.
+See [Current Limitations and Future Improvements](#18-current-limitations-and-future-improvements) for the full list, including inline editing of generated requirement items/questions/summary and user authentication.
 
 ---
 
@@ -231,7 +234,7 @@ Plain JavaScript (ES Modules, `.js`/`.jsx`) with JSDoc typedefs for the brief co
 | Technology | Use |
 | --- | --- |
 | Native `fetch` REST adapter (`src/services/ai.service.js`) | Calls the configured provider's HTTPS API and requests JSON output. |
-| Gemini API (`LLM_PROVIDER=gemini`) | Default provider. Calls `generateContent` with `responseMimeType: "application/json"` and `temperature: 0.1`. Default model: `gemini-2.0-flash`. |
+| Gemini API (`LLM_PROVIDER=gemini`) | Default provider. Calls `generateContent` with `responseMimeType: "application/json"` and `temperature: 0.1`. Code-fallback model: `gemini-2.0-flash` (used only when `LLM_MODEL` is unset). |
 | OpenAI, Anthropic, OpenAI-compatible | Also supported through the same adapter via `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, and `LLM_BASE_URL`. |
 
 The adapter is implemented with native `fetch`; no AI provider SDK is listed in `backend/package.json`.
@@ -489,7 +492,7 @@ Values are read in `backend/src/config/env.js`; placeholders are from `backend/.
 | `MONGODB_URI` | For `/api/briefs` | `""` | MongoDB Atlas or local MongoDB connection string. |
 | `LLM_PROVIDER` | For `/api/analyze` | `""` | `gemini`, `openai`, `anthropic`, or `openai-compatible`. The example file sets `gemini`. |
 | `LLM_API_KEY` | For `/api/analyze` | `""` | Provider API key. Used only on the server. |
-| `LLM_MODEL` | No | Provider default | Model override. Defaults: `gemini-2.0-flash` (gemini), `gpt-4o-mini` (openai, openai-compatible), `claude-3-5-sonnet-latest` (anthropic). |
+| `LLM_MODEL` | No | Code fallback (see Description) | Model override. When unset/empty, the adapter falls back in code to `gemini-2.0-flash` (gemini), `gpt-4o-mini` (openai, openai-compatible), or `claude-3-5-sonnet-latest` (anthropic); when set, it overrides that fallback. |
 | `LLM_BASE_URL` | For `openai-compatible` | Provider default | Custom provider base URL. Must use `https://` in production. Default Gemini base: `https://generativelanguage.googleapis.com/v1beta`. |
 | `LLM_TIMEOUT_MS` | No | `60000` | Per-attempt provider request timeout in milliseconds. |
 | `LLM_MAX_RETRIES` | No | `2` | Validation retry attempts after invalid AI output (`0`–`3`). |
@@ -1165,20 +1168,31 @@ In production, set `FRONTEND_URL` to the deployed frontend origin, for example `
 ### Current limitations
 
 - **No user authentication or ownership.** All briefs are in one shared collection; there are no accounts, and brief endpoints are not restricted per user.
-- **Generated results are mostly read-only in the UI.** Project title and deliverable completion checkboxes are editable and persisted via `PATCH /api/briefs/:id`, while individual requirement items, clarification questions, and summary cannot yet be edited inline.
+- **Generated results are mostly read-only in the UI.** Project title and deliverable completion checkboxes are editable and persisted via `PATCH /api/briefs/:id`, while individual requirement items, clarification questions, and summary cannot yet be edited inline; the editable elements are the pre-analysis input fields, the saved brief's project title, and the deliverable completion checkboxes.
+- **The unsaved workspace is in-memory only.** The current (unsaved) analysis lives in React state (nothing is stored in `localStorage`/`sessionStorage`); after a page refresh, reopen a persisted brief from the **Saved Briefs** section instead.
+- **Duplicate-save protection is per analysis/session.** Within one analysis, the frontend prevents duplicate saves (synchronous guard, analysis signature, and a retained `Idempotency-Key` reused on retries). A fresh analysis of identical text is intentionally saved as a new brief.
 - **No automated frontend tests or lint script.** Frontend verification relies on the production build, contract integration tests, and manual browser checks.
 - **AI quality depends on the provider and model.** Validation blocks malformed output and fabricated quotes, but classification quality and the usefulness of questions and deliverables still require human review.
 - **The provider must be configured separately.** Out of the box, without `LLM_PROVIDER` and `LLM_API_KEY`, `POST /api/analyze` returns `503 AI_UNAVAILABLE`.
 - **No streaming responses.** Analysis is a single request/response; the UI waits with loading states until the full brief arrives.
+- **Legacy unused files remain in the backend source tree** (listed in [Project Structure](#8-project-structure)). They are not imported and do not affect the running server, but they add confusion — for example `config/gemini.js` references an uninstalled package.
 
-### Future improvements
+### Completed functionality (implemented today)
 
-- Inline editing of generated requirements, questions, and summary before saving.
-- User authentication and per-user ownership of briefs.
+- AI requirement analysis with strict anti-hallucination validation (`POST /api/analyze`).
+- Save Brief to MongoDB with duplicate-submission protection (`Idempotency-Key`).
+- Project-title editing for a saved brief (Save Update via `PATCH`, with cancel/restore).
+- Deliverable checklist completion persisted to the saved brief via serialized `PATCH` updates with optimistic concurrency (`If-Unmodified-Since`).
+- Saved Briefs section: list, search by title, reopen, and delete previously saved briefs (wired to `GET`/`DELETE /api/briefs`).
+
+### Future improvements (planned, not yet implemented)
+
+- Inline editing of generated requirements, questions, and summary before saving (title editing and deliverable toggles are already supported — see above).
+- User authentication and per-user ownership of briefs — briefs are currently shared in one collection; do not store sensitive data in this demo.
 - Live AI quality benchmarks across providers and models, and more provider options.
 - Additional validation coverage and an automated frontend test setup.
 
-These are not implemented today and should not be treated as existing features.
+Items under "Future improvements" are not implemented today and should not be treated as existing features.
 
 ---
 
@@ -1201,4 +1215,4 @@ Built for **CodeWarriors India 2026**.
 
 BriefReady turns vague project requests into structured, evidence-backed briefs. By separating confirmed requirements from unclear and missing ones — and by refusing to present assumptions as requirements — it helps clients and developers start projects from the same understanding.
 
-The application pairs a focused React workspace with a hardened Node.js and Express backend, a configurable AI adapter (with Gemini as the default), strict backend validation of AI output, and optional MongoDB persistence. BriefReady is a solid foundation for clearer conversations at the start of every project, with clear next steps for editing, saved-brief management, and authentication.
+The application pairs a focused React workspace with a hardened Node.js and Express backend, a configurable AI adapter (with Gemini as the default provider; `gemini-2.0-flash` is the in-code fallback model when `LLM_MODEL` is unset), strict backend validation of AI output, and optional MongoDB persistence with save, title editing, persisted deliverable checklists, and a Saved Briefs section for reopening saved work. BriefReady is a solid foundation for clearer conversations at the start of every project, with clear next steps for inline editing of generated items and user authentication (briefs are shared in the current demo — see Limitations).
