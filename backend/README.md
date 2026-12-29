@@ -33,6 +33,7 @@ backend/
     middleware/
       error.middleware.js
       rateLimit.middleware.js
+      requestContext.middleware.js # X-Request-Id propagation + structured request logging
       validate.middleware.js
     models/
       Brief.js           # Mongoose schema with embedded subdocuments & indexes
@@ -41,7 +42,7 @@ backend/
       brief.routes.js
       health.routes.js
     services/
-      ai.service.js      # Configurable LLM adapter
+      ai.service.js      # Configurable LLM adapter (incl. Gemini responseJsonSchema sanitisation)
       analysis.service.js # Analysis orchestration + retry loop
       brief.service.js   # MongoDB CRUD with immutable originalRequest
       prompt.service.js  # Isolated prompt templates + injection protection
@@ -50,11 +51,25 @@ backend/
       apiResponse.js
       appError.js
       logger.js
+    validators/
+      analysis.schema.js # AI output schema (backend-enforced bounds, incl. 100-item caps)
+      brief.schema.js    # Brief create/update/list request schemas
     app.js
     server.js
+  scripts/
+    benchmark.js         # Local benchmark with mocked AI and in-memory store
+    verify-live.js       # Live verification of AI + MongoDB configuration
   tests/
+    ai-qa.suite.test.js
+    ai.gemini.test.js
+    ai.reliability-budget.test.js
     analysis.api.test.js
     briefs.api.test.js
+    frontend.briefApi.test.js
+    integration.contract.test.js
+    prompt.test.js
+    reliability.test.js
+    security.test.js
     validation.test.js
   .env.example
   .gitignore
@@ -83,12 +98,31 @@ cp .env.example .env
 | `LLM_MODEL` | No | Code fallback per provider (`gemini` → `gemini-2.0-flash`, `openai`/`openai-compatible` → `gpt-4o-mini`, `anthropic` → `claude-3-5-sonnet-latest`) | Model override; when set, it replaces the code fallback (e.g. `gemini-2.0-flash`, `gpt-4o-mini`) |
 | `LLM_BASE_URL` | For `openai-compatible` | Provider default | Custom base URL for OpenAI-compatible endpoints |
 | `LLM_TIMEOUT_MS` | No | `60000` | Per-attempt upstream AI request timeout in ms; full JSON analyses can take 20–60s on some providers |
+| `LLM_TOTAL_BUDGET_MS` | No | `110000` (capped at `115000`) | Overall deadline across all validation and transient retries for one analysis |
 | `LLM_MAX_RETRIES` | No | `2` | Controlled retry attempts on AI validation failure (0–3) |
 | `LLM_PROVIDER_MAX_RETRIES` | No | `2` | Retries for transient upstream errors like 429/503 (0–3) |
+| `LLM_BACKOFF_BASE_MS` | No | `400` | Base delay for exponential backoff with jitter between provider retries |
+| `LLM_MAX_CONCURRENCY` | No | `5` | Maximum concurrent AI provider calls |
+| `LLM_MAX_QUEUE` | No | `10` | Maximum queued AI calls waiting for a concurrency slot |
+| `LLM_CIRCUIT_FAILURE_THRESHOLD` | No | `5` | Consecutive provider failures before the circuit breaker opens |
+| `LLM_CIRCUIT_RESET_MS` | No | `30000` | Circuit breaker cooldown before trying again |
 | `TRUST_PROXY` | No | `1` in prod / `false` in dev | Express proxy trust setting for accurate rate-limit client IPs |
 | `METRICS_API_KEY` | No | `""` | Enables protected `GET /api/health/details` when set |
+| `MONGO_MAX_POOL_SIZE` | No | `10` | Mongoose connection pool maximum |
+| `MONGO_MIN_POOL_SIZE` | No | `1` | Mongoose connection pool minimum |
+| `MONGO_MAX_IDLE_MS` | No | `30000` | Maximum idle time for pooled connections |
+| `MONGO_QUERY_TIMEOUT_MS` | No | `5000` | `maxTimeMS` applied to brief queries |
+| `RATE_LIMIT_WINDOW_MS` | No | `900000` (15 minutes) | Rate-limit window for `/api` |
+| `RATE_LIMIT_MAX_REQUESTS` | No | `100` | General requests per window per IP |
+| `ANALYZE_RATE_LIMIT_MAX_REQUESTS` | No | `20` | `POST /api/analyze` requests per window per IP |
 
 > **Gemini Configuration Note**: Configure Gemini via `LLM_PROVIDER=gemini`, `LLM_API_KEY`, and `LLM_MODEL`. Legacy `GEMINI_API_KEY` / `GEMINI_MODEL` variables are not used by this backend.
+
+### Gemini Integration & Schema Sanitisation
+
+For `LLM_PROVIDER=gemini`, `ai.service.js` calls `${LLM_BASE_URL || "https://generativelanguage.googleapis.com/v1beta"}/models/${model}:generateContent` with header `x-goog-api-key`, the `systemInstruction` prompt, and a `generationConfig` containing `temperature: 0.1`, `responseMimeType: "application/json"`, `responseJsonSchema`, and `maxOutputTokens` (`GEMINI_MAX_OUTPUT_TOKENS`, 8192).
+
+`buildGeminiResponseJsonSchema()` converts `aiAnalysisOutputSchema` (in `src/validators/analysis.schema.js`) to JSON Schema and passes it through `sanitizeJsonSchemaForGemini()`, which recursively removes `$schema`, `default`, and the length-bound keywords `maxItems`, `minItems`, `minLength`, and `maxLength`. These length bounds greatly increased the schema's complexity and could exceed the state limit of Gemini's constrained-decoding serving (`400 INVALID_ARGUMENT: too many states for serving`). The removed bounds remain fully enforced by backend validation, so the output contract is unchanged. (Other providers do not receive a schema: OpenAI/OpenAI-compatible use `response_format: { type: "json_object" }`, and Anthropic sends no schema.)
 
 > **Security Note**: Never commit `.env`. API keys and database URIs are never sent to the frontend or written to logs.
 
@@ -234,6 +268,20 @@ npm test
 ```
 
 Tests cover validation rules, anti-hallucination evidence checking, prompt-injection delimiter escaping, retry handling, error codes, CORS, CRUD endpoints, and real `503 DATABASE_UNAVAILABLE` behavior when MongoDB is disconnected. No paid API calls are required.
+
+| Test file | Scope |
+| --- | --- |
+| `tests/analysis.api.test.js` | `POST /api/analyze` contract, health response, CORS allow/block |
+| `tests/briefs.api.test.js` | Brief CRUD flow with an in-memory store; `503 DATABASE_UNAVAILABLE` when MongoDB is disconnected |
+| `tests/validation.test.js` | JSON extraction, verbatim evidence, duplicate IDs, priorities, unknown references, 100-item backend limit enforcement |
+| `tests/reliability.test.js` | Circuit breaker, transient retry with backoff, retry caps, concurrency limits, idempotency and conflict handling |
+| `tests/security.test.js` | Log redaction, oversized payload/array rejection, Helmet headers, `render.yaml` sanity checks |
+| `tests/ai-qa.suite.test.js` | 22 simulated project requests with mocked valid and adversarial LLM outputs |
+| `tests/ai.gemini.test.js` | Gemini request building and `responseJsonSchema` sanitisation (no length bounds sent to Gemini; required fields/enums intact) |
+| `tests/ai.reliability-budget.test.js` | Overall retry budget (`LLM_TOTAL_BUDGET_MS`) enforcement |
+| `tests/frontend.briefApi.test.js` | Frontend API helper (`frontend/src/services/briefApi.js`) with Vite env stubbed |
+| `tests/integration.contract.test.js` | Frontend/backend payload contract via `normalizeAnalysisResponse` |
+| `tests/prompt.test.js` | Prompt service rules, evidence isolation, and injection-delimiter neutralising |
 
 ### Manual Testing with `curl`
 
