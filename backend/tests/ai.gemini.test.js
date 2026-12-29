@@ -89,7 +89,15 @@ describe('Gemini structured JSON schema output & finishReason handling', () => {
       'clarificationQuestions',
       'deliverables',
     ]);
-    assert.equal(schema.properties.confirmed.maxItems, 100);
+    // Array/string length bounds must NOT be sent to Gemini: minItems/maxItems
+    // duplicate the item schema per counted position and exceed Gemini's
+    // constrained-decoding state limit ("too many states for serving" 400).
+    // They remain enforced by backend validation (aiAnalysisOutputSchema).
+    assert.equal(hasKeyDeep(schema, 'maxItems'), false);
+    assert.equal(hasKeyDeep(schema, 'minItems'), false);
+    assert.equal(hasKeyDeep(schema, 'minLength'), false);
+    assert.equal(hasKeyDeep(schema, 'maxLength'), false);
+    assert.equal(schema.properties.confirmed.type, 'array');
     assert.equal(schema.properties.confirmed.items.additionalProperties, false);
     assert.deepEqual(
       schema.properties.clarificationQuestions.items.properties.priority.enum,

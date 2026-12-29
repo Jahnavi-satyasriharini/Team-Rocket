@@ -325,6 +325,23 @@ describe('validation.service — anti-hallucination & contract checks', () => {
     }
   });
 
+  it('rejects arrays exceeding the 100-item backend limit (bounds stripped from Gemini schema, enforced here)', () => {
+    // 101 deliverables with distinct ids/titles; every other array stays valid.
+    const deliverables = Array.from({ length: 101 }, (_, i) => ({
+      id: `D${i + 1}`,
+      title: `Deliverable ${i + 1}`,
+      description: '',
+      phase: '',
+      completed: false,
+    }));
+    const result = validateAnalysisOutput(
+      makeValidPayload({ deliverables }),
+      SAMPLE_REQUEST,
+    );
+    assert.equal(result.valid, false);
+    assert.ok(result.errors.some((e) => /deliverables/i.test(e)));
+  });
+
   it('extractJsonString handles BOMs, fenced blocks with surrounding prose, and braces inside strings', () => {
     const valid = makeValidPayload({
       summary: 'Summary with literal } brace and "quotes" inside.',
