@@ -114,14 +114,15 @@ BriefReady converts an unstructured request into a structured brief in a single 
 
 ### Frontend behaviour worth knowing
 
-- Saving requires a completed analysis and writes through the backend; the frontend never talks to the database directly.
-- Deliverable completion toggles on an already-saved brief **are persisted**: toggling sends a serialized `PATCH /api/briefs/:id` update (with `If-Unmodified-Since` optimistic-concurrency protection), coalescing rapid toggles so the saved record matches the latest UI state. Toggles made before saving are stored as part of the save. Refreshing the page reloads the app with no saved state, so review a saved brief's persisted state via the API.
+- Saving requires a completed analysis and writes through the backend (`POST /api/briefs` with an `Idempotency-Key` header); the frontend never talks to the database directly.
+- Deliverable completion toggles on an already-saved brief **are persisted**: toggling sends a serialized `PATCH /api/briefs/:id` update (with `If-Unmodified-Since` optimistic-concurrency protection), coalescing rapid toggles so the saved record matches the latest UI state. Toggles made before saving are stored as part of the save.
 - **Project-title editing**: after saving, the title can be edited and persisted with **Save Update** (`PATCH`); cancelling restores the last saved title.
+- **Saved Briefs section**: previously saved briefs can be listed, searched by title, reopened, and deleted with inline confirmation (calls `GET`/`DELETE /api/briefs`), so a saved brief survives a page refresh via this section.
 - **Authentication is not implemented**: there are no accounts or login, and briefs live in a single shared collection (see [Current Limitations](#18-current-limitations-and-future-improvements)). Do not enter private or sensitive project data in this demo.
 
 ### Not implemented
 
-See [Current Limitations and Future Improvements](#18-current-limitations-and-future-improvements) for the full list, including inline editing of generated requirement items/questions, a Saved Briefs management (browsing/deletion) screen, and user authentication.
+See [Current Limitations and Future Improvements](#18-current-limitations-and-future-improvements) for the full list, including inline editing of generated requirement items/questions/summary and user authentication.
 
 ---
 
@@ -267,11 +268,9 @@ BriefReady/
 │   ├── src/
 │   │   ├── config/
 │   │   │   ├── database.js              # Mongoose connection, status, and redacted logging
-│   │   │   ├── env.js                   # Central environment parsing and limits
-│   │   │   └── gemini.js                # Legacy helper, not wired into app.js
+│   │   │   └── env.js                   # Central environment parsing and limits
 │   │   ├── controllers/
 │   │   │   ├── analysis.controller.js   # POST /api/analyze handler
-│   │   │   ├── analysisController.js    # Legacy handler, not wired into the app
 │   │   │   ├── brief.controller.js      # Brief CRUD handlers
 │   │   │   └── health.controller.js     # Public health and protected health details
 │   │   ├── middleware/
@@ -281,19 +280,13 @@ BriefReady/
 │   │   │   └── validate.middleware.js   # Zod validation for body, query, params
 │   │   ├── models/
 │   │   │   └── Brief.js                 # Mongoose brief schema and indexes
-│   │   ├── prompts/
-│   │   │   └── analysisPrompt.js        # Legacy prompt module, not wired into the app
 │   │   ├── routes/
 │   │   │   ├── analysis.routes.js
-│   │   │   ├── analysisRoutes.js        # Legacy router, not mounted
 │   │   │   ├── brief.routes.js
 │   │   │   └── health.routes.js
-│   │   ├── schemas/
-│   │   │   └── analysisSchema.js        # Legacy schema, not wired into the app
 │   │   ├── services/
 │   │   │   ├── ai.service.js            # Provider adapter, retries, circuit breaker
 │   │   │   ├── analysis.service.js      # Analysis orchestration + validation retries
-│   │   │   ├── analysisService.js       # Legacy service, not wired into the app
 │   │   │   ├── brief.service.js         # MongoDB CRUD
 │   │   │   ├── prompt.service.js        # System/user prompts and delimiter neutralising
 │   │   │   └── validation.service.js    # Zod + verbatim-evidence validation
@@ -313,6 +306,7 @@ BriefReady/
 │   │   ├── ai-qa.suite.test.js
 │   │   ├── analysis.api.test.js
 │   │   ├── briefs.api.test.js
+│   │   ├── integration.contract.test.js
 │   │   ├── reliability.test.js
 │   │   ├── security.test.js
 │   │   └── validation.test.js
@@ -344,6 +338,7 @@ BriefReady/
 │   │   │       ├── RequirementColumn.jsx
 │   │   │       ├── RequirementInputForm.jsx
 │   │   │       ├── RequirementsBoard.jsx
+│   │   │       ├── SavedBriefsSection.jsx
 │   │   │       └── StatusBanner.jsx
 │   │   ├── config/
 │   │   │   └── env.js                   # Reads VITE_* variables into APP_CONFIG
@@ -369,9 +364,9 @@ BriefReady/
 
 > **Notes on repository state**
 >
-> - The files marked "legacy" above are present in the repository but are **not imported by `app.js` or `server.js`**. The running backend uses `analysis.routes.js` → `analysis.controller.js` → `analysis.service.js` → `ai.service.js`. In particular, `src/config/gemini.js` imports `@google/genai` (not listed in `package.json`) and reads `GEMINI_API_KEY` / `GEMINI_MODEL`; it is not part of the running server. The supported Gemini configuration is `LLM_PROVIDER=gemini` with `LLM_API_KEY` and `LLM_MODEL`.
-> - `backend/README.md` mentions a `VITE_API_URL` frontend variable. The frontend code actually reads `VITE_API_BASE_URL` (backend origin, without `/api`). Use `VITE_API_BASE_URL`.
-> - The two sub-project READMEs (`frontend/README.md`, `backend/README.md`) are kept as detailed references. Where they conflict with the source code, this root README follows the source code.
+> - The running backend uses `analysis.routes.js` → `analysis.controller.js` → `analysis.service.js` → `ai.service.js`. Legacy duplicate files previously discussed during development have been removed. The supported Gemini configuration is `LLM_PROVIDER=gemini` with `LLM_API_KEY` and `LLM_MODEL`.
+> - Both `frontend/` and `backend/README.md` use `VITE_API_BASE_URL` (backend origin, without `/api`).
+> - This root README tracks the active source code directly.
 
 ---
 
@@ -534,7 +529,7 @@ POST https://generativelanguage.googleapis.com/v1beta/models/{LLM_MODEL}:generat
 Header: x-goog-api-key: <LLM_API_KEY>
 ```
 
-> Do not configure `GEMINI_API_KEY` or `GEMINI_MODEL`. Those names appear only in the unwired legacy file `src/config/gemini.js` and are not read by the running server.
+> Do not configure `GEMINI_API_KEY` or `GEMINI_MODEL`. Those legacy names are not read by the running server; always use `LLM_PROVIDER=gemini`, `LLM_API_KEY`, and `LLM_MODEL`.
 
 ### Frontend variables
 
@@ -567,15 +562,15 @@ Base path: `/api`. All responses are JSON with the envelope `{ "success": true, 
 | Method | Path | Implemented by backend | Called by frontend |
 | --- | --- | --- | --- |
 | `POST` | `/api/analyze` | Yes | Yes |
-| `POST` | `/api/briefs` | Yes | Yes |
-| `GET` | `/api/briefs` | Yes | No |
-| `GET` | `/api/briefs/:id` | Yes | No |
-| `PATCH` | `/api/briefs/:id` | Yes | No |
-| `DELETE` | `/api/briefs/:id` | Yes | No |
+| `POST` | `/api/briefs` | Yes | Yes (`Idempotency-Key`) |
+| `GET` | `/api/briefs` | Yes | Yes (wrapper in `briefApi.js`) |
+| `GET` | `/api/briefs/:id` | Yes | Yes (wrapper in `briefApi.js`) |
+| `PATCH` | `/api/briefs/:id` | Yes | Yes (`If-Unmodified-Since`) |
+| `DELETE` | `/api/briefs/:id` | Yes | Yes (wrapper in `briefApi.js`) |
 | `GET` | `/api/health` | Yes | No |
 | `GET` | `/api/health/details` | Yes | No |
 
-The frontend (`frontend/src/services/briefApi.js`) calls only `POST /api/analyze` and `POST /api/briefs`. The remaining endpoints are implemented and tested on the backend but have no UI.
+The frontend (`frontend/src/components/workspace/SavedBriefsSection.jsx` and `frontend/src/services/briefApi.js`) calls all analysis and brief CRUD endpoints (`POST /api/analyze`, `POST /api/briefs` with `Idempotency-Key`, `GET /api/briefs`, `GET /api/briefs/:id`, `PATCH /api/briefs/:id` with `If-Unmodified-Since`, and `DELETE /api/briefs/:id`).
 
 ### `POST /api/analyze`
 
@@ -1173,30 +1168,29 @@ In production, set `FRONTEND_URL` to the deployed frontend origin, for example `
 ### Current limitations
 
 - **No user authentication or ownership.** All briefs are in one shared collection; there are no accounts, and brief endpoints are not restricted per user.
-- **No Saved Briefs browsing/deletion interface.** There is no screen to list, search, open, or delete saved briefs. The frontend creates briefs (`POST`), edits the title of the brief it just saved, and persists deliverable toggles (`PATCH`); `GET` (list/single) and `DELETE` exist only as backend API endpoints that the UI does not call.
-- **Generated requirement items and questions are read-only in the UI.** Confirmed/unclear/missing items and clarification questions cannot be edited inline; the editable elements are the pre-analysis input fields, the saved brief's project title, and the deliverable completion checkboxes.
-- **Page refresh loses in-memory workspace state.** The current analysis, saved-brief id, and title-edit mode live only in React state (nothing is stored in `localStorage`/`sessionStorage`), so reloading the page starts a new workspace; a saved brief's persisted state can still be retrieved via the API.
+- **Generated results are mostly read-only in the UI.** Project title and deliverable completion checkboxes are editable and persisted via `PATCH /api/briefs/:id`, while individual requirement items, clarification questions, and summary cannot yet be edited inline; the editable elements are the pre-analysis input fields, the saved brief's project title, and the deliverable completion checkboxes.
+- **The unsaved workspace is in-memory only.** The current (unsaved) analysis lives in React state (nothing is stored in `localStorage`/`sessionStorage`); after a page refresh, reopen a persisted brief from the **Saved Briefs** section instead.
 - **Duplicate-save protection is per analysis/session.** Within one analysis, the frontend prevents duplicate saves (synchronous guard, analysis signature, and a retained `Idempotency-Key` reused on retries). A fresh analysis of identical text is intentionally saved as a new brief.
-- **No automated frontend tests or lint script.** Frontend verification relies on the production build and manual checks.
+- **No automated frontend tests or lint script.** Frontend verification relies on the production build, contract integration tests, and manual browser checks.
 - **AI quality depends on the provider and model.** Validation blocks malformed output and fabricated quotes, but classification quality and the usefulness of questions and deliverables still require human review.
 - **The provider must be configured separately.** Out of the box, without `LLM_PROVIDER` and `LLM_API_KEY`, `POST /api/analyze` returns `503 AI_UNAVAILABLE`.
 - **No streaming responses.** Analysis is a single request/response; the UI waits with loading states until the full brief arrives.
 - **Legacy unused files remain in the backend source tree** (listed in [Project Structure](#8-project-structure)). They are not imported and do not affect the running server, but they add confusion — for example `config/gemini.js` references an uninstalled package.
+
 ### Completed functionality (implemented today)
 
 - AI requirement analysis with strict anti-hallucination validation (`POST /api/analyze`).
 - Save Brief to MongoDB with duplicate-submission protection (`Idempotency-Key`).
 - Project-title editing for a saved brief (Save Update via `PATCH`, with cancel/restore).
 - Deliverable checklist completion persisted to the saved brief via serialized `PATCH` updates with optimistic concurrency (`If-Unmodified-Since`).
+- Saved Briefs section: list, search by title, reopen, and delete previously saved briefs (wired to `GET`/`DELETE /api/briefs`).
 
 ### Future improvements (planned, not yet implemented)
 
-- Inline editing of generated requirement items and clarification questions (title editing and deliverable toggles are already supported — see above).
-- A Saved Briefs management view (list, search, open, delete) in the UI, using the existing backend endpoints.
+- Inline editing of generated requirements, questions, and summary before saving (title editing and deliverable toggles are already supported — see above).
 - User authentication and per-user ownership of briefs — briefs are currently shared in one collection; do not store sensitive data in this demo.
 - Live AI quality benchmarks across providers and models, and more provider options.
 - Additional validation coverage and an automated frontend test setup.
-- Removal or consolidation of the legacy unused backend files.
 
 Items under "Future improvements" are not implemented today and should not be treated as existing features.
 
@@ -1221,4 +1215,4 @@ Built for **CodeWarriors India 2026**.
 
 BriefReady turns vague project requests into structured, evidence-backed briefs. By separating confirmed requirements from unclear and missing ones — and by refusing to present assumptions as requirements — it helps clients and developers start projects from the same understanding.
 
-The application pairs a focused React workspace with a hardened Node.js and Express backend, a configurable AI adapter (with Gemini as the default provider; `gemini-2.0-flash` is the in-code fallback model when `LLM_MODEL` is unset), strict backend validation of AI output, and optional MongoDB persistence with save, title editing, and persisted deliverable checklists. BriefReady is a solid foundation for clearer conversations at the start of every project, with clear next steps for a saved-briefs browsing UI and user authentication (briefs are shared in the current demo — see Limitations).
+The application pairs a focused React workspace with a hardened Node.js and Express backend, a configurable AI adapter (with Gemini as the default provider; `gemini-2.0-flash` is the in-code fallback model when `LLM_MODEL` is unset), strict backend validation of AI output, and optional MongoDB persistence with save, title editing, persisted deliverable checklists, and a Saved Briefs section for reopening saved work. BriefReady is a solid foundation for clearer conversations at the start of every project, with clear next steps for inline editing of generated items and user authentication (briefs are shared in the current demo — see Limitations).

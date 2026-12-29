@@ -31,7 +31,7 @@ function sanitizeBriefOutput(doc) {
   return copy;
 }
 
-function handleDbError(error) {
+export function handleDbError(error) {
   if (error instanceof AppError) {
     throw error;
   }
@@ -51,8 +51,11 @@ function handleDbError(error) {
 
   if (
     error?.name === 'MongoNetworkError' ||
+    error?.name === 'MongoNetworkTimeoutError' ||
+    error?.name === 'MongoServerSelectionError' ||
     error?.name === 'MongooseServerSelectionError' ||
-    error?.name === 'MongoTimeoutError'
+    error?.name === 'MongoTimeoutError' ||
+    error?.code === 50
   ) {
     throw new AppError(
       'Database service is currently unavailable. Please try again later.',
@@ -198,7 +201,7 @@ export async function updateBriefById(id, updates, { expectedUpdatedAt } = {}) {
     const updated = await Brief.findOneAndUpdate(
       filter,
       { $set: allowedUpdates },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     )
       .select('-idempotencyKey')
       .maxTimeMS(env.mongo.queryTimeoutMs)

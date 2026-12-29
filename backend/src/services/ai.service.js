@@ -1,9 +1,11 @@
+import { z } from 'zod';
 import { env, isLlmConfigured } from '../config/env.js';
 import { AppError } from '../utils/appError.js';
 import { CircuitBreaker } from '../utils/circuitBreaker.js';
 import { ConcurrencyLimiter } from '../utils/concurrencyLimiter.js';
 import { logger, redactSensitiveText } from '../utils/logger.js';
 import { metrics } from '../utils/metrics.js';
+import { aiAnalysisOutputSchema } from '../validators/analysis.schema.js';
 
 const DEFAULT_MODELS = {
   openai: 'gpt-4o-mini',
@@ -326,7 +328,51 @@ async function callOpenAiCompatible({ baseUrl, apiKey, model, systemPrompt, user
   return content;
 }
 
-async function callGemini({ baseUrl, apiKey, model, systemPrompt, userPrompt, timeoutMs, signal }) {
+export const GEMINI_MAX_OUTPUT_TOKENS = 8192;
+
+const GEMINI_BLOCKED_FINISH_REASONS = new Set([
+  'SAFETY',
+  'RECITATION',
+  'BLOCKLIST',
+  'PROHIBITED_CONTENT',
+  'SPII',
+  'IMAGE_SAFETY',
+]);
+
+function sanitizeJsonSchemaForGemini(node) {
+  if (Array.isArray(node)) {
+    return node.map(sanitizeJsonSchemaForGemini);
+  }
+  if (!node || typeof node !== 'object') {
+    return node;
+  }
+  const sanitized = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (key === '$schema' || key === 'default') {
+      continue;
+    }
+    sanitized[key] = sanitizeJsonSchemaForGemini(value);
+  }
+  return sanitized;
+}
+
+export function buildGeminiResponseJsonSchema(schema = aiAnalysisOutputSchema) {
+  return sanitizeJsonSchemaForGemini(z.toJSONSchema(schema));
+}
+
+const GEMINI_RESPONSE_JSON_SCHEMA = buildGeminiResponseJsonSchema();
+
+export function extractGeminiResponseText(payload) {
+  const parts = payload?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return '';
+  return parts
+    .filter((part) => part && !part.thought && typeof part.text === 'string')
+    .map((part) => part.text)
+    .join('')
+    .trim();
+}
+
+export async function callGemini({ baseUrl, apiKey, model, systemPrompt, userPrompt, timeoutMs, signal }) {
   const encodedModel = encodeURIComponent(model);
   const url = `${baseUrl}/models/${encodedModel}:generateContent`;
 
@@ -350,7 +396,9 @@ async function callGemini({ baseUrl, apiKey, model, systemPrompt, userPrompt, ti
         ],
         generationConfig: {
           temperature: 0.1,
+          maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
           responseMimeType: 'application/json',
+          responseJsonSchema: GEMINI_RESPONSE_JSON_SCHEMA,
         },
       }),
     },
@@ -365,21 +413,67 @@ async function callGemini({ baseUrl, apiKey, model, systemPrompt, userPrompt, ti
   }
 
   const payload = await parseProviderPayload(response, 'gemini');
-  const text = payload?.candidates?.[0]?.content?.parts
-    ?.map((part) => part?.text || '')
-    .join('')
-    .trim();
+  const candidate = payload?.candidates?.[0];
+  const blockReason = payload?.promptFeedback?.blockReason;
+  const finishReason = candidate?.finishReason;
+  const text = extractGeminiResponseText(payload);
+
+  if (finishReason === 'MAX_TOKENS') {
+    logger.warn('Gemini response was truncated at maxOutputTokens.', {
+      provider: 'gemini',
+      model,
+      finishReason,
+      outputLimit: GEMINI_MAX_OUTPUT_TOKENS,
+    });
+    throw createProviderError(
+      'The AI analysis response was truncated before finishing. Please try again with a shorter or more focused project request.',
+      503,
+      'AI_UNAVAILABLE',
+      `Gemini response truncated (finishReason: MAX_TOKENS, maxOutputTokens: ${GEMINI_MAX_OUTPUT_TOKENS})`,
+      false,
+      false
+    );
+  }
+
+  if (blockReason || GEMINI_BLOCKED_FINISH_REASONS.has(finishReason)) {
+    const reasonDetail = [
+      blockReason ? `blockReason: ${blockReason}` : '',
+      finishReason ? `finishReason: ${finishReason}` : '',
+    ]
+      .filter(Boolean)
+      .join(', ');
+    logger.warn('Gemini response was blocked by provider policy.', {
+      provider: 'gemini',
+      model,
+      blockReason: blockReason || null,
+      finishReason: finishReason || null,
+    });
+    throw createProviderError(
+      'The AI analysis provider could not complete this request due to content restrictions. Please rephrase and try again.',
+      503,
+      'AI_UNAVAILABLE',
+      `Gemini response blocked (${reasonDetail})`,
+      false,
+      false
+    );
+  }
 
   if (!text) {
-    const blockReason = payload?.promptFeedback?.blockReason;
-    const finishReason = payload?.candidates?.[0]?.finishReason;
     throw createProviderError(
       'The AI analysis provider returned an empty response. Please try again shortly.',
       503,
       'AI_UNAVAILABLE',
-      `Empty content from Gemini provider${blockReason ? ` (blockReason: ${blockReason})` : ''}${finishReason ? ` (finishReason: ${finishReason})` : ''}`,
+      `Empty content from Gemini provider${finishReason ? ` (finishReason: ${finishReason})` : ''}`,
       true
     );
+  }
+
+  if (finishReason && finishReason !== 'STOP') {
+    logger.warn('Gemini response finished with unexpected finishReason.', {
+      provider: 'gemini',
+      model,
+      finishReason,
+    });
   }
 
   return text;
@@ -435,8 +529,12 @@ async function callAnthropic({ baseUrl, apiKey, model, systemPrompt, userPrompt,
   return text;
 }
 
-async function invokeConfiguredProvider({ systemPrompt, userPrompt, signal }) {
-  const { provider, apiKey, timeoutMs } = env.llm;
+async function invokeConfiguredProvider({ systemPrompt, userPrompt, signal, timeoutMs }) {
+  const { provider, apiKey } = env.llm;
+  const effectiveTimeoutMs =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.min(timeoutMs, env.llm.timeoutMs)
+      : env.llm.timeoutMs;
   const model = env.llm.model || DEFAULT_MODELS[provider];
   const baseUrl = env.llm.baseUrl || DEFAULT_BASE_URLS[provider];
 
@@ -462,13 +560,37 @@ async function invokeConfiguredProvider({ systemPrompt, userPrompt, signal }) {
           false
         );
       }
-      return callOpenAiCompatible({ baseUrl, apiKey, model, systemPrompt, userPrompt, timeoutMs, signal });
+      return callOpenAiCompatible({
+        baseUrl,
+        apiKey,
+        model,
+        systemPrompt,
+        userPrompt,
+        timeoutMs: effectiveTimeoutMs,
+        signal,
+      });
 
     case 'gemini':
-      return callGemini({ baseUrl, apiKey, model, systemPrompt, userPrompt, timeoutMs, signal });
+      return callGemini({
+        baseUrl,
+        apiKey,
+        model,
+        systemPrompt,
+        userPrompt,
+        timeoutMs: effectiveTimeoutMs,
+        signal,
+      });
 
     case 'anthropic':
-      return callAnthropic({ baseUrl, apiKey, model, systemPrompt, userPrompt, timeoutMs, signal });
+      return callAnthropic({
+        baseUrl,
+        apiKey,
+        model,
+        systemPrompt,
+        userPrompt,
+        timeoutMs: effectiveTimeoutMs,
+        signal,
+      });
 
     default:
       throw createProviderError(
@@ -481,14 +603,28 @@ async function invokeConfiguredProvider({ systemPrompt, userPrompt, signal }) {
   }
 }
 
+function createDeadlineExceededError() {
+  metrics.recordAiTimeout();
+  return createProviderError(
+    'The AI analysis service timed out before completing. Please try again.',
+    503,
+    'AI_UNAVAILABLE',
+    'Analysis deadline budget exhausted',
+    false,
+    false
+  );
+}
+
 /**
- * Runs an AI call with circuit breaker, concurrency limiting, and exponential
- * backoff with jitter for transient provider failures.
+ * Runs an AI call with circuit breaker, concurrency limiting, shared deadline
+ * budget enforcement, and exponential backoff with jitter for transient provider failures.
  */
 export async function executeWithProviderResilience(
   callFn,
   {
     signal,
+    deadlineAt = null,
+    now = Date.now,
     circuitBreaker = aiCircuitBreaker,
     limiter = aiConcurrencyLimiter,
     maxTransientRetries = env.llm.maxTransientRetries,
@@ -510,22 +646,36 @@ export async function executeWithProviderResilience(
     const totalAttempts = Math.max(1, maxTransientRetries + 1);
 
     for (let attempt = 1; attempt <= totalAttempts; attempt += 1) {
+      const remainingBeforeAttempt =
+        typeof deadlineAt === 'number' && Number.isFinite(deadlineAt)
+          ? deadlineAt - now()
+          : Infinity;
+
+      if (remainingBeforeAttempt <= 0) {
+        throw createDeadlineExceededError();
+      }
+
+      const attemptTimeoutMs = Number.isFinite(remainingBeforeAttempt)
+        ? Math.min(env.llm.timeoutMs, remainingBeforeAttempt)
+        : env.llm.timeoutMs;
+
       metrics.recordAiAttempt();
       const startedAt = performance.now();
 
       try {
-        const result = await callFn();
+        const result = await callFn({ attemptTimeoutMs, remainingMs: remainingBeforeAttempt });
         metrics.recordAiProviderDuration(performance.now() - startedAt);
         circuitBreaker.recordSuccess();
         return result;
       } catch (error) {
         metrics.recordAiProviderDuration(performance.now() - startedAt);
-        metrics.recordAiError();
         lastError = error;
 
         if (error?.code === 'REQUEST_CANCELLED') {
           throw error;
         }
+
+        metrics.recordAiError();
 
         const isRetryable = Boolean(error?.retryable);
         const countsAsCircuitFailure =
@@ -540,8 +690,17 @@ export async function executeWithProviderResilience(
           throw error;
         }
 
-        metrics.recordAiRetry();
         const delayMs = computeBackoffMs(attempt, backoffBaseMs);
+        const remainingBeforeSleep =
+          typeof deadlineAt === 'number' && Number.isFinite(deadlineAt)
+            ? deadlineAt - now()
+            : Infinity;
+
+        if (remainingBeforeSleep <= delayMs) {
+          throw createDeadlineExceededError();
+        }
+
+        metrics.recordAiTransientRetry();
         await sleepWithAbort(delayMs, signal);
       }
     }
@@ -553,10 +712,16 @@ export async function executeWithProviderResilience(
 /**
  * Generates a raw completion string using the configured LLM provider adapter.
  *
- * @param {{ systemPrompt: string, userPrompt: string, signal?: AbortSignal }} params
+ * @param {{ systemPrompt: string, userPrompt: string, signal?: AbortSignal, timeoutMs?: number, deadlineAt?: number | null }} params
  * @returns {Promise<string>}
  */
-export async function generateStructuredCompletion({ systemPrompt, userPrompt, signal }) {
+export async function generateStructuredCompletion({
+  systemPrompt,
+  userPrompt,
+  signal,
+  timeoutMs,
+  deadlineAt = null,
+}) {
   if (!isLlmConfigured()) {
     throw createProviderError(
       'The AI analysis provider is not configured on the server. Set LLM_PROVIDER and LLM_API_KEY in backend/.env.',
@@ -567,9 +732,26 @@ export async function generateStructuredCompletion({ systemPrompt, userPrompt, s
     );
   }
 
+  const effectiveDeadline =
+    typeof deadlineAt === 'number' && Number.isFinite(deadlineAt)
+      ? deadlineAt
+      : typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+        ? Date.now() + timeoutMs
+        : null;
+
   return executeWithProviderResilience(
-    () => invokeConfiguredProvider({ systemPrompt, userPrompt, signal }),
-    { signal, maxTransientRetries: env.llm.maxTransientRetries }
+    ({ attemptTimeoutMs }) =>
+      invokeConfiguredProvider({
+        systemPrompt,
+        userPrompt,
+        signal,
+        timeoutMs: attemptTimeoutMs,
+      }),
+    {
+      signal,
+      deadlineAt: effectiveDeadline,
+      maxTransientRetries: env.llm.maxTransientRetries,
+    }
   );
 }
 

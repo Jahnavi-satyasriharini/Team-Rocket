@@ -38,7 +38,14 @@ const TONE_CONFIG = {
 /**
  * Reusable accessible status banner for API connectivity, loading, validation, and results feedback.
  */
-export function StatusBanner({ tone = 'info', title, message, onDismiss }) {
+export function StatusBanner({
+  tone = 'info',
+  title,
+  message,
+  onDismiss,
+  actionLabel = '',
+  onAction = null,
+}) {
   const config = TONE_CONFIG[tone] || TONE_CONFIG.info;
   const { Icon } = config;
 
@@ -55,6 +62,17 @@ export function StatusBanner({ tone = 'info', title, message, onDismiss }) {
           <p className={`${title ? 'mt-1' : ''} leading-relaxed opacity-90`}>
             {message}
           </p>
+        )}
+        {actionLabel && onAction && tone !== 'loading' && (
+          <div className="mt-2.5">
+            <button
+              type="button"
+              onClick={onAction}
+              className="inline-flex items-center rounded-md border border-current/25 bg-white/80 px-3 py-1.5 text-xs font-semibold transition-colors hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-navy-500/40"
+            >
+              {actionLabel}
+            </button>
+          </div>
         )}
       </div>
       {onDismiss && tone !== 'loading' && (

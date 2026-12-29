@@ -9,7 +9,8 @@ export function redactSensitiveText(text) {
     .replace(/Bearer\s+[A-Za-z0-9._\-~+/]+=*/gi, 'Bearer [REDACTED]')
     .replace(/\bsk-ant-[A-Za-z0-9_-]{12,}\b/g, '[REDACTED_KEY]')
     .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, '[REDACTED_KEY]')
-    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[REDACTED_KEY]');
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[REDACTED_KEY]')
+    .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]');
 }
 
 export function sanitizeMeta(value, depth = 0) {

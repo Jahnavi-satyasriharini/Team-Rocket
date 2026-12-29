@@ -7,6 +7,7 @@ const NAV_LINKS = [
   { label: 'Analyze', href: '#analyze' },
   { label: 'Requirements', href: '#requirements' },
   { label: 'Results', href: '#results' },
+  { label: 'Saved Briefs', href: '#saved-briefs' },
 ];
 
 export function Navbar() {

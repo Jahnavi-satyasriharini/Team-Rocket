@@ -5,12 +5,12 @@ Production-ready Node.js & Express backend for **BriefReady** (CodeWarriors Indi
 ## Architecture Overview
 
 - **Backend responsibilities**: Request validation, prompt construction, configurable LLM provider calls, strict JSON schema + verbatim evidence validation (with controlled retries), rate limiting, security headers, CORS, centralized error handling, and MongoDB CRUD for project briefs.
-- **Frontend responsibilities** (`../frontend`): User input workspace, live counters, status feedback, Confirmed/Unclear/Missing triage board, Clarification Questions, Deliverables Checklist (completion toggles persisted to a saved brief via `PATCH`), project-title editing for a saved brief, and formatted copying. There is **no Saved Briefs browsing UI** (no list/search/open/delete screen); brief retrieval, listing, and deletion exist only as backend API endpoints.
+- **Frontend responsibilities** (`../frontend`): User input workspace, live counters, status feedback, Confirmed/Unclear/Missing triage board, Clarification Questions, Deliverables Checklist (completion toggles persisted to a saved brief via `PATCH`), project-title editing for a saved brief, formatted copying, and a Saved Briefs section to list, search, reopen, and delete previously saved briefs.
 - **AI module responsibilities** (`src/services/prompt.service.js`, `src/services/ai.service.js`): Isolated system/user prompts and pluggable provider adapter so AI teammates can iterate on prompts or switch providers without modifying controllers.
 
 ## Technology Stack
 
-- Node.js (ES Modules, `>=18.0.0`)
+- Node.js (ES Modules, `>=20.19.0`)
 - Express.js
 - MongoDB & Mongoose
 - Zod (request and AI output validation)
@@ -80,10 +80,15 @@ cp .env.example .env
 | `FRONTEND_URL` | No | `http://localhost:5173` | Comma-separated allowed CORS origins |
 | `LLM_PROVIDER` | For `/api/analyze` | `""` | `openai`, `gemini`, `anthropic`, or `openai-compatible` |
 | `LLM_API_KEY` | For `/api/analyze` | `""` | API key for the selected LLM provider (backend only) |
-| `LLM_MODEL` | No | Code fallback per provider (`gemini` → `gemini-2.0-flash`, `openai`/`openai-compatible` → `gpt-4o-mini`, `anthropic` → `claude-3-5-sonnet-latest`) | Model override; when set, it replaces the code fallback (e.g. `gpt-4o-mini`, `gemini-2.0-flash`) |
+| `LLM_MODEL` | No | Code fallback per provider (`gemini` → `gemini-2.0-flash`, `openai`/`openai-compatible` → `gpt-4o-mini`, `anthropic` → `claude-3-5-sonnet-latest`) | Model override; when set, it replaces the code fallback (e.g. `gemini-2.0-flash`, `gpt-4o-mini`) |
 | `LLM_BASE_URL` | For `openai-compatible` | Provider default | Custom base URL for OpenAI-compatible endpoints |
 | `LLM_TIMEOUT_MS` | No | `60000` | Per-attempt upstream AI request timeout in ms; full JSON analyses can take 20–60s on some providers |
 | `LLM_MAX_RETRIES` | No | `2` | Controlled retry attempts on AI validation failure (0–3) |
+| `LLM_PROVIDER_MAX_RETRIES` | No | `2` | Retries for transient upstream errors like 429/503 (0–3) |
+| `TRUST_PROXY` | No | `1` in prod / `false` in dev | Express proxy trust setting for accurate rate-limit client IPs |
+| `METRICS_API_KEY` | No | `""` | Enables protected `GET /api/health/details` when set |
+
+> **Gemini Configuration Note**: Configure Gemini via `LLM_PROVIDER=gemini`, `LLM_API_KEY`, and `LLM_MODEL`. Legacy `GEMINI_API_KEY` / `GEMINI_MODEL` variables are not used by this backend.
 
 > **Security Note**: Never commit `.env`. API keys and database URIs are never sent to the frontend or written to logs.
 
@@ -187,10 +192,12 @@ Analyzes raw project requirements via the configured LLM provider with strict Zo
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `POST` | `/api/briefs` | Save a new analyzed/edited brief (`201`) |
+| `GET` | `/api/health` | Public service health check (no secrets or internal metrics exposed) |
+| `GET` | `/api/health/details` | Protected observability metrics (requires `METRICS_API_KEY`; 404 when unset) |
+| `POST` | `/api/briefs` | Save a new analyzed/edited brief (`201`, or `200` on `Idempotency-Key` replay) |
 | `GET` | `/api/briefs?page=1&limit=10&search=` | List briefs (newest-first, paginated, title search) |
 | `GET` | `/api/briefs/:id` | Retrieve a single brief by MongoDB ObjectId |
-| `PATCH` | `/api/briefs/:id` | Update title, summary, arrays, completion status, or `finalBrief` (`originalRequest` is immutable) |
+| `PATCH` | `/api/briefs/:id` | Update title, summary, arrays, completion status, or `finalBrief` (`originalRequest` is immutable; supports `If-Unmodified-Since` optimistic concurrency returning `409 CONFLICT`) |
 | `DELETE` | `/api/briefs/:id` | Delete a brief by ID |
 
 ### Error Response Format
@@ -211,6 +218,7 @@ Analyzes raw project requirements via the configured LLM provider with strict Zo
 | `400` | `PAYLOAD_TOO_LARGE` | Request body exceeded size limit |
 | `403` | `CORS_FORBIDDEN` | Disallowed browser origin |
 | `404` | `NOT_FOUND` | Route or brief not found |
+| `409` | `CONFLICT` | Optimistic-concurrency conflict (`If-Unmodified-Since` mismatch) |
 | `429` | `RATE_LIMITED` | Rate limit exceeded |
 | `500` | `ANALYSIS_FAILED` | AI output failed strict validation after retries |
 | `500` | `INTERNAL_ERROR` | Unexpected server error |
@@ -248,6 +256,8 @@ In `frontend/.env`:
 
 ```env
 VITE_API_BASE_URL=http://localhost:5000
+VITE_ANALYZE_ENDPOINT=/api/analyze
+VITE_REQUEST_TIMEOUT_MS=150000
 ```
 
 `VITE_API_BASE_URL` must be the backend **origin only, without `/api`** — the frontend appends `/api/analyze` and `/api/briefs` itself. Do not use the old name `VITE_API_URL`, and do not append `/api` to the value.
@@ -271,7 +281,7 @@ A ready-to-use Render Blueprint is provided at [`../render.yaml`](../render.yaml
    - **Build Command**: `npm ci`
    - **Start Command**: `npm start`
    - **Health Check Path**: `/api/health`
-   - **Node Version**: `>=18.0.0`
+   - **Node Version**: `>=20.19.0`
 
 3. **Configure Environment Variables in Render Dashboard**
    - `NODE_ENV=production`
@@ -287,13 +297,15 @@ A ready-to-use Render Blueprint is provided at [`../render.yaml`](../render.yaml
    - In your frontend host (Vercel / Netlify / Render Static Site), set:
      ```env
      VITE_API_BASE_URL=https://<your-backend-domain>
+     VITE_ANALYZE_ENDPOINT=/api/analyze
+     VITE_REQUEST_TIMEOUT_MS=150000
      ```
    - Rebuild and redeploy the frontend.
 
 5. **Post-Deploy Verification Checklist**
    - `GET https://<your-backend-domain>/api/health` returns `200`, `database.connected: true`, and `ai.configured: true`.
    - `POST https://<your-backend-domain>/api/analyze` succeeds from the deployed frontend origin over HTTPS with valid CORS headers.
-   - Save a brief in the UI, then toggle deliverables / edit the title and confirm the `PATCH` updates persist; verify retrieval and deletion via the API (`GET`/`DELETE /api/briefs/:id`) since there is no Saved Briefs browsing UI.
+   - Save a brief in the UI, then toggle deliverables / edit the title and confirm the `PATCH` updates persist; reopen it from the Saved Briefs section (list/search/open) and verify deletion there.
    - Verify browser DevTools Network tab shows zero leaked API keys or MongoDB credentials.
 
 > **Do not commit `.env`** and never put `LLM_API_KEY` or `MONGODB_URI` in frontend environment variables (`VITE_*`).
