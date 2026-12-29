@@ -13,7 +13,7 @@ The frontend is the user-facing workspace for that workflow. It captures the pro
   - Request submission to the backend analysis API with loading, success, and error states.
   - Response normalization and client-side structural checks (including required evidence on Confirmed/Unclear items).
   - Requirements board with status distribution, category filters, evidence quotes, and requirement explanations.
-  - Clarification Questions and Deliverables Checklist with local deliverable completion tracking.
+  - Clarification Questions and Deliverables Checklist. Completion toggles for an unsaved analysis are held in frontend state only; for a saved brief, title edits and deliverable toggles persist through the backend (`PATCH /api/briefs/:id`).
   - Copy Brief (clipboard), Save Brief (persists through the backend), New Brief, and Clear/reset flows.
   - Responsive layout and accessible feedback/interaction states.
 - **Backend (`../backend`)**:
@@ -92,6 +92,7 @@ frontend/
         RequirementInputForm.jsx # Title + requirements inputs, counters, actions
         RequirementsBoard.jsx    # Overview, Save/Copy/New buttons, filters, columns
         RequirementColumn.jsx    # Reusable Confirmed/Unclear/Missing card column
+        SavedBriefsSection.jsx   # Saved Briefs list, title search, open/delete
         StatusBanner.jsx         # Accessible status/alert banner
     config/
       env.js                     # Reads VITE_* variables into APP_CONFIG
@@ -105,7 +106,7 @@ frontend/
     index.css                    # Tailwind layers, base fonts, reduced-motion CSS
     main.jsx                     # React root render
   .env.example                   # Documented frontend environment variables
-  .gitignore                     # Ignores node_modules, dist, .env*
+  .gitignore                     # Ignores node_modules, dist, .env, .env.local, .env.*.local
   index.html                     # HTML entry, meta tags, Google Fonts, #root
   package.json                   # Scripts and dependencies
   postcss.config.js              # Tailwind + Autoprefixer plugins
@@ -120,7 +121,7 @@ frontend/
 
 ### Prerequisites
 
-- Node.js **18 or newer** (Vite 5 requirement; Node 20 LTS recommended) and npm.
+- Node.js **20.19.0 or newer** and npm. (Vite 6 itself supports Node.js 18, 20, and 22+; BriefReady requires 20.19.0+ because of the backend's `engines` requirement in `backend/package.json`.)
 - The BriefReady backend running and reachable:
   - Default local backend URL: `http://localhost:5000`
   - The backend needs a configured LLM provider for `/api/analyze` and MongoDB for `/api/briefs`.
@@ -180,7 +181,7 @@ The frontend reads the following `VITE_` variables in `src/config/env.js`:
   - Default with empty base: `/api/briefs`
   - Example: `http://localhost:5000` + `/api/briefs` → `http://localhost:5000/api/briefs`
 
-> **Important:** `backend/README.md`'s Frontend Integration snippet uses `VITE_API_URL`. The actual frontend code reads **`VITE_API_BASE_URL`** and expects the backend origin without `/api`. Use `VITE_API_BASE_URL` as documented above.
+> **Important:** The frontend reads **`VITE_API_BASE_URL`** (not the older name `VITE_API_URL`) and expects the backend origin without `/api`. This matches the variable documented in `backend/README.md`'s Frontend Integration section.
 
 ### Frontend vs. Backend Variables
 
@@ -228,7 +229,7 @@ These are **not** present in the current frontend code and should not be assumed
 - **Pagination controls for Saved Briefs** — the section loads the first 12 briefs (`GET /api/briefs?page=1&limit=12`) and offers no pager, so older briefs beyond that page cannot be reached from the UI (they remain available via the API).
 - **Persisting unsaved workspace state across refresh** — the current (unsaved) analysis lives only in React state (nothing in `localStorage`/`sessionStorage`); after a refresh, reopen a persisted brief from the Saved Briefs section.
 - **User authentication / accounts / ownership UI** — not present; briefs live in a single shared collection, so anyone who can reach the API can list, modify, or delete them.
-- **Automated frontend tests** — not configured (no frontend test runner; verification relies on the production build, backend contract tests, and manual checks).
+- **Automated frontend component/browser tests** — not configured (no frontend test runner). The frontend API helper is covered by `backend/tests/frontend.briefApi.test.js` and the payload contract by `backend/tests/integration.contract.test.js` in the backend suite; remaining verification relies on the production build and manual checks.
 
 ## Frontend-Backend Integration
 

@@ -3,7 +3,7 @@
 **Clear Requirements. Confident Beginnings.**
 
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white)](https://react.dev/)
-[![Vite](https://img.shields.io/badge/Vite-5-646CFF?logo=vite&logoColor=white)](https://vitejs.dev/)
+[![Vite](https://img.shields.io/badge/Vite-6-646CFF?logo=vite&logoColor=white)](https://vitejs.dev/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-3-06B6D4?logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
 [![Node.js](https://img.shields.io/badge/Node.js-20.19%2B-5FA04E?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![Express](https://img.shields.io/badge/Express-4-000000?logo=express&logoColor=white)](https://expressjs.com/)
@@ -234,7 +234,7 @@ Plain JavaScript (ES Modules, `.js`/`.jsx`) with JSDoc typedefs for the brief co
 | Technology | Use |
 | --- | --- |
 | Native `fetch` REST adapter (`src/services/ai.service.js`) | Calls the configured provider's HTTPS API and requests JSON output. |
-| Gemini API (`LLM_PROVIDER=gemini`) | Default provider. Calls `generateContent` with `responseMimeType: "application/json"` and `temperature: 0.1`. Code-fallback model: `gemini-2.0-flash` (used only when `LLM_MODEL` is unset). |
+| Gemini API (`LLM_PROVIDER=gemini`) | Default provider. Calls `generateContent` with `generationConfig` containing `responseMimeType: "application/json"`, a constrained-decoding `responseJsonSchema` built by `buildGeminiResponseJsonSchema()`, `temperature: 0.1`, and `maxOutputTokens` (`GEMINI_MAX_OUTPUT_TOKENS`, 8192). Code-fallback model: `gemini-2.0-flash` (used only when `LLM_MODEL` is unset). |
 | OpenAI, Anthropic, OpenAI-compatible | Also supported through the same adapter via `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, and `LLM_BASE_URL`. |
 
 The adapter is implemented with native `fetch`; no AI provider SDK is listed in `backend/package.json`.
@@ -364,7 +364,7 @@ BriefReady/
 
 > **Notes on repository state**
 >
-> - The running backend uses `analysis.routes.js` → `analysis.controller.js` → `analysis.service.js` → `ai.service.js`. Legacy duplicate files previously discussed during development have been removed. The supported Gemini configuration is `LLM_PROVIDER=gemini` with `LLM_API_KEY` and `LLM_MODEL`.
+> - The running backend uses `analysis.routes.js` → `analysis.controller.js` → `analysis.service.js` → `ai.service.js`. Six legacy duplicate files (`src/config/gemini.js`, `src/services/analysisService.js`, `src/controllers/analysisController.js`, `src/routes/analysisRoutes.js`, `src/prompts/analysisPrompt.js`, `src/schemas/analysisSchema.js`) remain in the repository but are not imported by the active application flow and do not affect the running server. The supported Gemini configuration is `LLM_PROVIDER=gemini` with `LLM_API_KEY` and `LLM_MODEL`.
 > - Both `frontend/` and `backend/README.md` use `VITE_API_BASE_URL` (backend origin, without `/api`).
 > - This root README tracks the active source code directly.
 
@@ -376,7 +376,7 @@ BriefReady/
 
 | Requirement | Notes |
 | --- | --- |
-| Node.js `20.19.0` or newer | Required by `backend/package.json` (`engines`) and sufficient for the Vite 5 frontend. Node 20 LTS or newer recommended. |
+| Node.js `20.19.0` or newer | Required by `backend/package.json` (`engines`) and sufficient for the Vite 6 frontend. Node 20 LTS or newer recommended. |
 | npm | Ships with Node.js. |
 | MongoDB | A MongoDB Atlas cluster or local MongoDB instance for Save Brief. Optional for analysis-only development. |
 | AI provider API key | A Gemini API key (default), or a key for OpenAI, Anthropic, or an OpenAI-compatible endpoint. Required for `POST /api/analyze`. |
@@ -495,6 +495,7 @@ Values are read in `backend/src/config/env.js`; placeholders are from `backend/.
 | `LLM_MODEL` | No | Code fallback (see Description) | Model override. When unset/empty, the adapter falls back in code to `gemini-2.0-flash` (gemini), `gpt-4o-mini` (openai, openai-compatible), or `claude-3-5-sonnet-latest` (anthropic); when set, it overrides that fallback. |
 | `LLM_BASE_URL` | For `openai-compatible` | Provider default | Custom provider base URL. Must use `https://` in production. Default Gemini base: `https://generativelanguage.googleapis.com/v1beta`. |
 | `LLM_TIMEOUT_MS` | No | `60000` | Per-attempt provider request timeout in milliseconds. |
+| `LLM_TOTAL_BUDGET_MS` | No | `110000` (capped at `115000`) | Overall deadline across all validation and transient retries for one analysis. |
 | `LLM_MAX_RETRIES` | No | `2` | Validation retry attempts after invalid AI output (`0`–`3`). |
 | `LLM_PROVIDER_MAX_RETRIES` | No | `2` | Retries for transient provider errors such as 429/5xx (`0`–`3`). Timeouts and permanent 4xx errors are not retried. |
 | `LLM_BACKOFF_BASE_MS` | No | `400` | Base delay for exponential backoff with jitter. |
@@ -879,11 +880,13 @@ Internal observability endpoint, disabled unless `METRICS_API_KEY` is set.
 - `x-goog-api-key` header carrying `LLM_API_KEY` (server-side only),
 - `systemInstruction` containing the BriefReady system prompt,
 - a single user message containing the project title and the untrusted request text,
-- `generationConfig` of `temperature: 0.1` and `responseMimeType: "application/json"`.
+- `generationConfig` of `temperature: 0.1`, `responseMimeType: "application/json"`, `responseJsonSchema`, and `maxOutputTokens` (`GEMINI_MAX_OUTPUT_TOKENS`, 8192).
+
+The `responseJsonSchema` is built by `buildGeminiResponseJsonSchema()`, which converts `aiAnalysisOutputSchema` to JSON Schema and passes it through `sanitizeJsonSchemaForGemini()`. The sanitizer recursively removes `$schema`, `default`, and the length-bound keywords `maxItems`, `minItems`, `minLength`, and `maxLength` from the schema sent to Gemini. These length bounds greatly increased the schema's complexity and could exceed the state limit of Gemini's constrained-decoding serving (`400 INVALID_ARGUMENT: too many states for serving`). These bounds remain fully enforced by backend validation (`aiAnalysisOutputSchema` via `validation.service.js`), so the output contract is unchanged.
 
 The same adapter also supports OpenAI, Anthropic, and OpenAI-compatible endpoints. In production, a non-HTTPS `LLM_BASE_URL` is refused.
 
-The model's reply is plain text containing a JSON object; the backend extracts and parses it — it does not trust the text.
+The model's reply is JSON text constrained by `responseJsonSchema`; the backend still extracts and parses it and validates it strictly before trusting it.
 
 ### Requirement extraction
 
@@ -1039,6 +1042,11 @@ npm test
 | `tests/reliability.test.js` | Circuit breaker states, transient retry with backoff, redacted upstream error extraction, retry caps, concurrency limits, abort handling, `X-Request-Id` and health details protection, idempotency and conflict handling, gzip compression. |
 | `tests/security.test.js` | Log redaction, nested metadata sanitising, oversized array rejection, Helmet headers, payload size limit, `render.yaml` sanity checks. |
 | `tests/ai-qa.suite.test.js` | 22 simulated project requests across categories with mocked valid and adversarial LLM outputs. |
+| `tests/ai.gemini.test.js` | Gemini request building: `responseJsonSchema` sanitisation (no `maxItems`/`minItems`/`minLength`/`maxLength` sent to Gemini), required fields/enums intact, response text extraction, truncation handling. |
+| `tests/ai.reliability-budget.test.js` | Overall retry budget (`LLM_TOTAL_BUDGET_MS`) enforcement and reliability behaviour across provider and validation retries. |
+| `tests/frontend.briefApi.test.js` | Frontend API helper (`frontend/src/services/briefApi.js`) exercised from the backend suite with Vite env stubbed: request construction, error mapping, and response handling. |
+| `tests/integration.contract.test.js` | Frontend/backend contract: backend brief payloads accepted by the frontend `normalizeAnalysisResponse` normalizer. |
+| `tests/prompt.test.js` | Prompt service: spelling/typo rules, verbatim-evidence isolation, injection-delimiter neutralising, and classification guidance. |
 
 Optional scripts:
 
@@ -1050,7 +1058,7 @@ Optional scripts:
 
 ### Frontend verification
 
-- **No automated frontend test suite or lint script exists** in `frontend/package.json`.
+- **No dedicated frontend test runner or lint script exists** in `frontend/package.json` (no component/browser tests). The frontend API helper is covered by `backend/tests/frontend.briefApi.test.js` in the backend suite, and the frontend/backend payload contract is covered by `backend/tests/integration.contract.test.js`.
 - Build verification is available and checks imports, JSX compilation, Tailwind/PostCSS processing, and bundling:
 
 ```bash
@@ -1121,7 +1129,7 @@ The frontend is a static build (`npm run build` → `dist/`). No frontend hostin
 | Install command | `npm ci` (or `npm install`) |
 | Build command | `npm run build` |
 | Publish/output directory | `dist` |
-| Node version | `20.19+` (matches the backend requirement; Vite 5 needs 18+) |
+| Node version | `20.19+` (matches the backend requirement; Vite 6 needs 20+) |
 
 Set `VITE_API_BASE_URL` to the deployed backend origin (without `/api`) in the host's build environment **before building**, because Vite bakes `VITE_*` values into the bundle.
 
@@ -1149,7 +1157,7 @@ In production, set `FRONTEND_URL` to the deployed frontend origin, for example `
 | Area | What is in place |
 | --- | --- |
 | **Secret management** | `LLM_API_KEY`, `MONGODB_URI`, and `METRICS_API_KEY` are read only by the backend. The frontend never receives them and cannot call the AI provider or MongoDB directly. |
-| **`.env` files must not be committed** | `backend/.gitignore` and `frontend/.gitignore` ignore `.env` and `.env.*` while allowing `.env.example`. Only placeholder examples should be committed. |
+| **`.env` files must not be committed** | `backend/.gitignore` ignores `.env` and `.env.*` while allowing `!.env.example`. `frontend/.gitignore` ignores only `.env`, `.env.local`, and `.env.*.local` (no `.env.*` rule and no `.env.example` exception; no root `.gitignore` exists). Only placeholder examples should be committed — never commit a real credential file. |
 | **Public `VITE_*` variables** | Vite inlines `VITE_*` values into the browser bundle. Only non-secret configuration such as the backend origin belongs there. Never prefix secrets with `VITE_`. |
 | **Backend-side validation** | Zod validates every request body, query, and param. Frontend checks (such as the 20-character minimum) are convenience only and can be bypassed by calling the API directly. |
 | **CORS restrictions** | Origins are allow-listed via `FRONTEND_URL`; wildcards are rejected in production; disallowed origins get `403 CORS_FORBIDDEN`. Credentials are disabled. |
@@ -1171,7 +1179,7 @@ In production, set `FRONTEND_URL` to the deployed frontend origin, for example `
 - **Generated results are mostly read-only in the UI.** Project title and deliverable completion checkboxes are editable and persisted via `PATCH /api/briefs/:id`, while individual requirement items, clarification questions, and summary cannot yet be edited inline; the editable elements are the pre-analysis input fields, the saved brief's project title, and the deliverable completion checkboxes.
 - **The unsaved workspace is in-memory only.** The current (unsaved) analysis lives in React state (nothing is stored in `localStorage`/`sessionStorage`); after a page refresh, reopen a persisted brief from the **Saved Briefs** section instead.
 - **Duplicate-save protection is per analysis/session.** Within one analysis, the frontend prevents duplicate saves (synchronous guard, analysis signature, and a retained `Idempotency-Key` reused on retries). A fresh analysis of identical text is intentionally saved as a new brief.
-- **No automated frontend tests or lint script.** Frontend verification relies on the production build, contract integration tests, and manual browser checks.
+- **No dedicated frontend test runner or lint script.** The frontend API helper and payload contract are tested from the backend suite (`frontend.briefApi.test.js`, `integration.contract.test.js`); component/browser behaviour still relies on the production build and manual checks.
 - **AI quality depends on the provider and model.** Validation blocks malformed output and fabricated quotes, but classification quality and the usefulness of questions and deliverables still require human review.
 - **The provider must be configured separately.** Out of the box, without `LLM_PROVIDER` and `LLM_API_KEY`, `POST /api/analyze` returns `503 AI_UNAVAILABLE`.
 - **No streaming responses.** Analysis is a single request/response; the UI waits with loading states until the full brief arrives.
