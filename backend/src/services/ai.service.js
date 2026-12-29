@@ -348,7 +348,21 @@ function sanitizeJsonSchemaForGemini(node) {
   }
   const sanitized = {};
   for (const [key, value] of Object.entries(node)) {
-    if (key === '$schema' || key === 'default') {
+    // Gemini compiles responseJsonSchema into a constrained-decoding state
+    // machine. Array length bounds (minItems/maxItems) duplicate the item
+    // schema for each counted position and can exceed Gemini's state limit
+    // ("too many states for serving" 400). These bounds stay enforced by
+    // backend validation (aiAnalysisOutputSchema via validation.service.js).
+    // minLength/maxLength are likewise stripped server-side by Gemini and
+    // enforced locally, so drop them here as well.
+    if (
+      key === '$schema' ||
+      key === 'default' ||
+      key === 'maxItems' ||
+      key === 'minItems' ||
+      key === 'minLength' ||
+      key === 'maxLength'
+    ) {
       continue;
     }
     sanitized[key] = sanitizeJsonSchemaForGemini(value);
