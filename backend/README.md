@@ -5,7 +5,7 @@ Production-ready Node.js & Express backend for **BriefReady** (CodeWarriors Indi
 ## Architecture Overview
 
 - **Backend responsibilities**: Request validation, prompt construction, configurable LLM provider calls, strict JSON schema + verbatim evidence validation (with controlled retries), rate limiting, security headers, CORS, centralized error handling, and MongoDB CRUD for project briefs.
-- **Frontend responsibilities** (`../frontend`): User input workspace, live counters, status feedback, Confirmed/Unclear/Missing triage board, Clarification Questions, Deliverables Checklist, inline editing & formatted copying, and Saved Briefs management UI.
+- **Frontend responsibilities** (`../frontend`): User input workspace, live counters, status feedback, Confirmed/Unclear/Missing triage board, Clarification Questions, Deliverables Checklist (completion toggles persisted to a saved brief via `PATCH`), project-title editing for a saved brief, and formatted copying. There is **no Saved Briefs browsing UI** (no list/search/open/delete screen); brief retrieval, listing, and deletion exist only as backend API endpoints.
 - **AI module responsibilities** (`src/services/prompt.service.js`, `src/services/ai.service.js`): Isolated system/user prompts and pluggable provider adapter so AI teammates can iterate on prompts or switch providers without modifying controllers.
 
 ## Technology Stack
@@ -80,9 +80,9 @@ cp .env.example .env
 | `FRONTEND_URL` | No | `http://localhost:5173` | Comma-separated allowed CORS origins |
 | `LLM_PROVIDER` | For `/api/analyze` | `""` | `openai`, `gemini`, `anthropic`, or `openai-compatible` |
 | `LLM_API_KEY` | For `/api/analyze` | `""` | API key for the selected LLM provider (backend only) |
-| `LLM_MODEL` | No | Provider default | Model override (e.g. `gpt-4o-mini`, `gemini-2.0-flash`) |
+| `LLM_MODEL` | No | Code fallback per provider (`gemini` → `gemini-2.0-flash`, `openai`/`openai-compatible` → `gpt-4o-mini`, `anthropic` → `claude-3-5-sonnet-latest`) | Model override; when set, it replaces the code fallback (e.g. `gpt-4o-mini`, `gemini-2.0-flash`) |
 | `LLM_BASE_URL` | For `openai-compatible` | Provider default | Custom base URL for OpenAI-compatible endpoints |
-| `LLM_TIMEOUT_MS` | No | `25000` | Upstream AI request timeout in ms |
+| `LLM_TIMEOUT_MS` | No | `60000` | Per-attempt upstream AI request timeout in ms; full JSON analyses can take 20–60s on some providers |
 | `LLM_MAX_RETRIES` | No | `2` | Controlled retry attempts on AI validation failure (0–3) |
 
 > **Security Note**: Never commit `.env`. API keys and database URIs are never sent to the frontend or written to logs.
@@ -96,7 +96,7 @@ cp .env.example .env
 
 ### Authentication & Ownership Limitation
 
-User authentication and multi-tenant access control are not currently part of the BriefReady frontend. All `/api/briefs` endpoints operate on a shared collection for hackathon demo purposes. Before multi-user production deployment, add auth middleware (e.g., JWT/session), associate each `Brief` with an `ownerId`, and scope queries and mutations to `req.user.id`.
+User authentication is **not implemented** in the current demo: there are no accounts, login, or per-user ownership. All `/api/briefs` endpoints operate on a single shared collection, so anyone who can reach the API can list, modify, or delete saved briefs — do not store private or sensitive project data. Before multi-user production deployment, add auth middleware (e.g., JWT/session), associate each `Brief` with an `ownerId`, and scope queries and mutations to `req.user.id`.
 
 ## Running the Server
 
@@ -247,10 +247,12 @@ curl "http://localhost:5000/api/briefs?page=1&limit=10"
 In `frontend/.env`:
 
 ```env
-VITE_API_URL=http://localhost:5000/api
+VITE_API_BASE_URL=http://localhost:5000
 ```
 
-Alternatively, leave `VITE_API_URL` empty when using the Vite dev proxy configured in `frontend/vite.config.js` (`/api` → `http://localhost:5000`).
+`VITE_API_BASE_URL` must be the backend **origin only, without `/api`** — the frontend appends `/api/analyze` and `/api/briefs` itself. Do not use the old name `VITE_API_URL`, and do not append `/api` to the value.
+
+Alternatively, leave `VITE_API_BASE_URL` empty when using the Vite dev proxy configured in `frontend/vite.config.js` (`/api` → `http://localhost:5000`).
 
 ## Deployment (Render / Equivalent Node.js Host)
 
@@ -284,14 +286,14 @@ A ready-to-use Render Blueprint is provided at [`../render.yaml`](../render.yaml
 4. **Connect the Deployed Frontend**
    - In your frontend host (Vercel / Netlify / Render Static Site), set:
      ```env
-     VITE_API_URL=https://<your-backend-domain>/api
+     VITE_API_BASE_URL=https://<your-backend-domain>
      ```
    - Rebuild and redeploy the frontend.
 
 5. **Post-Deploy Verification Checklist**
    - `GET https://<your-backend-domain>/api/health` returns `200`, `database.connected: true`, and `ai.configured: true`.
    - `POST https://<your-backend-domain>/api/analyze` succeeds from the deployed frontend origin over HTTPS with valid CORS headers.
-   - Save, retrieve, update, and delete a brief in the UI to verify MongoDB Atlas persistence.
+   - Save a brief in the UI, then toggle deliverables / edit the title and confirm the `PATCH` updates persist; verify retrieval and deletion via the API (`GET`/`DELETE /api/briefs/:id`) since there is no Saved Briefs browsing UI.
    - Verify browser DevTools Network tab shows zero leaked API keys or MongoDB credentials.
 
 > **Do not commit `.env`** and never put `LLM_API_KEY` or `MONGODB_URI` in frontend environment variables (`VITE_*`).
